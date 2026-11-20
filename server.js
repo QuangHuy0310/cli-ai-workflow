@@ -210,9 +210,10 @@ async function continueChat(run, step, message, mode) {
   const userMessage = { id: randomUUID(), role: 'user', target: step.role, mode, text: message, at: new Date().toISOString() }; run.chat.push(userMessage); emit(run, 'chat.message', { message: userMessage });
   try {
     const startIndex = run.steps.findIndex(item => item.id === step.id);
+    const chatSteps = mode === 'discuss' ? [step] : run.steps.slice(startIndex);
     let upstreamOutput = '';
     let previousRole = 'user';
-    for (const currentStep of run.steps.slice(startIndex)) {
+    for (const currentStep of chatSteps) {
       const discussionInstruction = `DISCUSSION-ONLY MODE. Do not edit, create, move, or delete files. Do not run commands that change state. Contribute as the ${currentStep.role}: analyze the request and the upstream response, identify questions, tradeoffs, risks, and recommendations for user approval.`;
       const executionInstruction = currentStep.role === 'planner'
         ? 'EXECUTION WORKFLOW IS APPROVED. Act as planner: inspect the workspace read-only, finalize the concrete plan and acceptance criteria, then hand it to the coder. Do not edit files.'
@@ -228,7 +229,8 @@ async function continueChat(run, step, message, mode) {
       run.chat.push(reply); emit(run, 'chat.message', { message: reply });
       previousRole = currentStep.role;
     }
-    run.status = 'completed'; emit(run, 'run.completed');
+    if (mode === 'discuss' && run.initialMode === 'plan') { run.status = 'awaiting_approval'; emit(run, 'run.planned'); }
+    else { run.status = 'completed'; emit(run, 'run.completed'); }
   }
   catch (error) { run.status = 'failed'; run.error = error.message; emit(run, 'run.failed', { error: error.message }); }
 }
