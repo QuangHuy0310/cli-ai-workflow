@@ -2,63 +2,410 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="Điều phối Codex và Antigravity qua workflow Planner, Coder và Tester.">
-  <meta name="theme-color" content="#131209">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Công cụ điều phối Codex CLI và Antigravity CLI cục bộ qua các vai trò Planner, Coder và Tester.">
+  <meta name="theme-color" content="#0c0d0e">
   <title>Agent Workflow Studio</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/picker.css">
 </head>
 <body>
-  <a class="skip-link" href="#mainContent">Đi tới nội dung chính</a>
+  <a id="skipLink" class="skip-link" href="#mainContent">Chuyển đến nội dung chính</a>
+
+  <!-- Header Tối giản -->
   <header class="app-header">
-    <div class="brand-lockup">
-      <span class="brand-mark" aria-hidden="true">AW</span>
-      <div><p class="caption-3">LOCAL ORCHESTRATOR</p><h1 class="title-2">Agent Workflow Studio</h1></div>
+    <div class="header-left">
+      <button id="drawerToggle" class="icon-button drawer-toggle" type="button" aria-expanded="false" aria-controls="sidebar" aria-label="Mở danh sách workflow">
+        <svg class="ui-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="3" y1="12" x2="21" y2="12"></line>
+          <line x1="3" y1="6" x2="21" y2="6"></line>
+          <line x1="3" y1="18" x2="21" y2="18"></line>
+        </svg>
+      </button>
+
+      <div class="brand-lockup">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+            <polyline points="2 17 12 22 22 17"></polyline>
+            <polyline points="2 12 12 17 22 12"></polyline>
+          </svg>
+        </div>
+        <h1 class="brand-title">Agent Workflow Studio</h1>
+      </div>
     </div>
-    <div id="connection" class="connection" role="status"><span class="status-dot" aria-hidden="true"></span>Đang kết nối</div>
+
+    <div class="header-right">
+      <div id="connection" class="connection-status" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="connectionText" class="connection-text">Đang kết nối…</span>
+      </div>
+    </div>
   </header>
 
+  <!-- Mobile Drawer Backdrop -->
+  <div id="drawerBackdrop" class="drawer-backdrop" aria-hidden="true"></div>
+
+  <!-- App Shell -->
   <div class="app-shell">
-    <aside class="sidebar" aria-label="Điều hướng workflow">
-      <button id="newRun" class="primary-button new-run" type="button">Tạo workflow mới</button>
-      <div class="sidebar-heading"><span class="title-5">Lịch sử</span><span class="caption-5">100 gần nhất</span></div>
-      <div id="runList" class="run-list"></div>
+    <!-- Sidebar / Drawer -->
+    <aside id="sidebar" class="sidebar" aria-label="Lịch sử workflow">
+      <div class="sidebar-header">
+        <div class="sidebar-title-group">
+          <h2 class="sidebar-title">Lịch sử workflow</h2>
+          <span id="runCountBadge" class="count-badge" aria-label="Tổng số workflow">0</span>
+        </div>
+        <button id="drawerClose" class="icon-button drawer-close-btn" type="button" aria-label="Đóng danh sách">
+          <svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <button id="newRun" class="primary-button new-run-btn" type="button">
+        <svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+        <span>Tạo workflow mới</span>
+      </button>
+
+      <div class="sidebar-list-container">
+        <div id="runList" class="run-list" role="list"></div>
+      </div>
     </aside>
 
-    <main id="mainContent" class="main-content">
-      <section id="composer" class="composer" aria-labelledby="composerTitle">
-        <div class="intro-block">
-          <span class="eyebrow">MULTI AGENT WORKSPACE</span>
-          <h2 id="composerTitle" class="heading-3">Từ yêu cầu đến bản build<br>trong một luồng rõ ràng.</h2>
-          <p class="body-3">Chọn agent cho từng vai trò, duyệt kế hoạch trước khi sửa code và theo dõi mọi handoff theo thời gian thực.</p>
-          <div class="flow-preview" aria-label="Luồng workflow"><span>Planner</span><i></i><span>Coder</span><i></i><span>Tester</span></div>
-        </div>
+    <!-- Main Content -->
+    <main id="mainContent" class="main-content" tabindex="-1">
+      <!-- Notification region -->
+      <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+      <!-- Screen reader announcer -->
+      <div id="screenAnnouncer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
-        <form id="runForm" class="setup-card">
-          <div class="section-heading"><div><span class="caption-3">THIẾT LẬP</span><h3 class="title-1">Workflow mới</h3></div><span class="security-note">Chạy cục bộ trên máy</span></div>
-          <label class="field field-wide"><span>Workspace</span><input id="workspace" class="workspace-input" value="C:\Projects\work-flow" title="Bấm để chọn thư mục" readonly required><small>Bấm vào đường dẫn để chọn thư mục dự án.</small></label>
-          <div class="field-grid roles">
-            <label class="field"><span>Planner</span><select id="planner"></select></label>
-            <label class="field"><span>Coder</span><select id="coder"></select></label>
-            <label class="field"><span>Tester</span><select id="tester"></select></label>
+      <!-- VIEW 1: Composer (Mở trực tiếp form chức năng, không có hero/intro) -->
+      <section id="composer" class="composer-view" aria-labelledby="composerTitle">
+        <form id="runForm" class="setup-card" novalidate>
+          <div class="card-header">
+            <div>
+              <span class="caption-tag">THIẾT LẬP WORKFLOW</span>
+              <h2 id="composerTitle" class="card-title">Khởi tạo workflow mới</h2>
+            </div>
+            <div class="security-badge">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+              </svg>
+              <span>Chạy cục bộ trên máy</span>
+            </div>
           </div>
-          <label class="field field-wide"><span>Chế độ bắt đầu</span><select id="initialMode"><option value="plan" selected>Plan only · lập kế hoạch và chờ duyệt</option><option value="execute">Plan & Execute · chạy toàn bộ workflow</option></select></label>
-          <label class="field field-wide"><span>Yêu cầu</span><textarea id="message" rows="6" placeholder="Mô tả kết quả mong muốn, người dùng và tiêu chí hoàn thành…" required></textarea></label>
-          <div class="form-actions"><span id="hint" class="caption-2">Workflow lưu session riêng cho từng agent.</span><button class="primary-button" type="submit">Bắt đầu workflow</button></div>
+
+          <div id="composerError" class="inline-banner banner-error hidden" role="alert"></div>
+
+          <!-- 1. Workspace Selection -->
+          <div class="form-group">
+            <label for="workspace" class="field-label">
+              <span>Thư mục Workspace</span>
+              <span class="field-sub">Thư mục dự án agent sẽ đọc mã nguồn và thực thi</span>
+            </label>
+            <div class="workspace-field-wrap">
+              <div class="workspace-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                </svg>
+              </div>
+              <input id="workspace" class="workspace-input" type="text" value="C:\Projects\work-flow" title="Bấm để chọn thư mục" readonly required>
+              <button id="selectDirBtn" class="secondary-button select-dir-btn" type="button" aria-label="Chọn thư mục từ máy tính">
+                <svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                </svg>
+                <span>Chọn thư mục…</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 2. Agent Role Selection -->
+          <div class="form-group">
+            <span class="field-label">
+              <span>Phân công vai trò Agent</span>
+              <span class="field-sub">Chỉ định agent chuyên trách cho từng giai đoạn</span>
+            </span>
+            <div class="agent-roles-grid">
+              <div class="role-card">
+                <div class="role-card-header">
+                  <div class="role-icon planner" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                      <polyline points="2 17 12 22 22 17"></polyline>
+                      <polyline points="2 12 12 17 22 12"></polyline>
+                    </svg>
+                  </div>
+                  <div>
+                    <label for="planner" class="role-title">Planner</label>
+                    <span class="role-desc">Lập kế hoạch & kiểm tra</span>
+                  </div>
+                </div>
+                <div class="select-wrapper">
+                  <select id="planner" aria-label="Chọn agent cho Planner" required></select>
+                  <span class="select-arrow" aria-hidden="true"></span>
+                </div>
+              </div>
+
+              <div class="role-card">
+                <div class="role-card-header">
+                  <div class="role-icon coder" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="16 18 22 12 16 6"></polyline>
+                      <polyline points="8 6 2 12 8 18"></polyline>
+                    </svg>
+                  </div>
+                  <div>
+                    <label for="coder" class="role-title">Coder</label>
+                    <span class="role-desc">Sửa file & chạy lệnh</span>
+                  </div>
+                </div>
+                <div class="select-wrapper">
+                  <select id="coder" aria-label="Chọn agent cho Coder" required></select>
+                  <span class="select-arrow" aria-hidden="true"></span>
+                </div>
+              </div>
+
+              <div class="role-card">
+                <div class="role-card-header">
+                  <div class="role-icon tester" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+                      <polyline points="22 4 12 14.01 9 11.01"></polyline>
+                    </svg>
+                  </div>
+                  <div>
+                    <label for="tester" class="role-title">Tester</label>
+                    <span class="role-desc">Nghiệm thu độc lập</span>
+                  </div>
+                </div>
+                <div class="select-wrapper">
+                  <select id="tester" aria-label="Chọn agent cho Tester" required></select>
+                  <span class="select-arrow" aria-hidden="true"></span>
+                </div>
+              </div>
+            </div>
+
+            <div id="agentWarningBanner" class="inline-banner banner-warning hidden" role="note"></div>
+          </div>
+
+          <!-- 3. Initial Mode (Segmented Control) -->
+          <div class="form-group">
+            <span class="field-label">
+              <span>Chế độ khởi chạy</span>
+              <span class="field-sub">Chọn mức độ can thiệp vào workspace khi bắt đầu</span>
+            </span>
+            <div class="segmented-mode-selector" role="radiogroup" aria-label="Chọn chế độ khởi chạy">
+              <label class="segmented-mode-card" for="modePlanRadio">
+                <input type="radio" id="modePlanRadio" name="modeChoice" value="plan" checked>
+                <div class="segmented-mode-content">
+                  <div class="segmented-mode-header">
+                    <span class="segmented-mode-title">Plan only</span>
+                    <span class="recommended-badge">Khuyên dùng</span>
+                  </div>
+                  <span class="segmented-mode-desc">Chỉ lập kế hoạch và dừng chờ bạn duyệt phương án trước khi sửa mã nguồn.</span>
+                </div>
+              </label>
+
+              <label class="segmented-mode-card" for="modeExecuteRadio">
+                <input type="radio" id="modeExecuteRadio" name="modeChoice" value="execute">
+                <div class="segmented-mode-content">
+                  <div class="segmented-mode-header">
+                    <span class="segmented-mode-title">Plan & Execute</span>
+                    <span class="warning-tag">Yêu cầu xác nhận</span>
+                  </div>
+                  <span class="segmented-mode-desc">Tự động chuyển tiếp sang Coder sửa file sau khi hoàn thành kế hoạch.</span>
+                </div>
+              </label>
+            </div>
+            <!-- Đồng bộ select gốc để đảm bảo tương thích hoàn toàn -->
+            <select id="initialMode" class="sr-only" tabindex="-1" aria-hidden="true">
+              <option value="plan" selected>Plan only</option>
+              <option value="execute">Plan & Execute</option>
+            </select>
+          </div>
+
+          <!-- 4. Request Message -->
+          <div class="form-group">
+            <label for="message" class="field-label">
+              <span>Yêu cầu dự án</span>
+              <span class="field-sub">Mô tả mục tiêu, yêu cầu kỹ thuật và tiêu chí nghiệm thu</span>
+            </label>
+            <textarea id="message" rows="5" placeholder="Ví dụ: Thiết kế lại toàn bộ giao diện dark theme, tối ưu trải nghiệm mobile, kiểm soát focus keyboard và loại bỏ inline style..." required></textarea>
+          </div>
+
+          <!-- Form Actions -->
+          <div class="form-footer">
+            <div class="footer-hint">
+              <span id="hint" class="caption-text">Mỗi agent lưu phiên làm việc (session) riêng biệt để tiếp tục trao đổi chính xác.</span>
+            </div>
+            <button id="submitRun" class="primary-button submit-btn" type="submit">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span class="btn-text">Bắt đầu workflow</span>
+            </button>
+          </div>
         </form>
       </section>
 
-      <section id="detail" class="detail hidden" aria-live="polite">
-        <div class="detail-head"><div><span id="runStatus" class="status-badge"></span><h2 id="runTitle" class="heading-5"></h2><p id="runMeta" class="caption-2"></p></div><button id="cancelRun" class="danger-button" type="button">Dừng workflow</button></div>
-        <div id="pipeline" class="pipeline"></div>
-        <section class="chat-panel"><div class="panel-heading"><div><span class="caption-3">SESSION</span><h3 class="title-2">Tiếp tục hội thoại</h3></div><span class="safe-note">Thảo luận chỉ đọc · Thực thi có xác nhận</span></div><div id="chatMessages" class="chat-messages"></div><form id="chatForm" class="chat-form"><label><span class="sr-only">Role bắt đầu</span><select id="chatRole" aria-label="Chọn role"></select></label><label><span class="sr-only">Chế độ chat</span><select id="chatMode" aria-label="Chế độ chat"><option value="discuss" selected>Thảo luận · chỉ đọc</option><option value="execute">Thực thi · sửa code</option></select></label><label class="chat-input-wrap"><span class="sr-only">Tin nhắn</span><textarea id="chatInput" rows="2" placeholder="Thảo luận yêu cầu, phương án và rủi ro…" required></textarea></label><button class="primary-button" type="submit">Gửi</button></form></section>
-        <section class="activity-panel"><div class="panel-heading compact"><div><span class="caption-3">EVENT STREAM</span><h3 class="title-3">Live activity</h3></div><button id="clearLogs" class="secondary-button" type="button">Xóa màn hình</button></div><pre id="console" tabindex="0"></pre></section>
+      <!-- VIEW 2: Detail (Theo dõi tiến trình, kết quả đầu ra & Chat) -->
+      <section id="detail" class="detail-view hidden" aria-labelledby="runTitle">
+        <!-- Detail Header -->
+        <div class="detail-header-card">
+          <div class="detail-top-nav">
+            <button id="backToComposer" class="secondary-button back-btn" type="button" aria-label="Quay lại tạo workflow">
+              <svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="19" y1="12" x2="5" y2="12"></line>
+                <polyline points="12 19 5 12 12 5"></polyline>
+              </svg>
+              <span>Tạo workflow mới</span>
+            </button>
+
+            <div class="detail-actions">
+              <button id="cancelRun" class="danger-button cancel-run-btn" type="button">
+                <svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12"></rect>
+                </svg>
+                <span>Dừng workflow</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="detail-main-info">
+            <div class="title-with-status">
+              <span id="runStatus" class="status-badge status-queued">Chờ xử lý</span>
+              <h2 id="runTitle" class="detail-title">Tiêu đề workflow</h2>
+            </div>
+            <p id="runMeta" class="detail-meta">Workspace · Thời gian khởi tạo</p>
+          </div>
+        </div>
+
+        <!-- Pipeline Stepper -->
+        <div class="pipeline-section">
+          <div class="section-subheading">
+            <span class="caption-tag">TIẾN TRÌNH THỰC THI</span>
+            <h3 class="pipeline-title">Các giai đoạn của Workflow</h3>
+          </div>
+          <div id="pipeline" class="pipeline-grid" role="region" aria-label="Tiến trình các bước"></div>
+        </div>
+
+        <!-- Vùng Đọc Trực Tiếp Kết Quả / Kế Hoạch (Step Output Area) -->
+        <section id="stepOutputSection" class="output-panel hidden" aria-labelledby="outputHeading">
+          <div class="panel-header">
+            <div>
+              <span class="caption-tag">KẾT QUẢ ĐẦU RA</span>
+              <h3 id="outputHeading" class="panel-title">Bản kế hoạch & Báo cáo bàn giao</h3>
+            </div>
+            <div id="outputRoleTabs" class="output-role-tabs"></div>
+          </div>
+          <div id="stepOutputContent" class="step-output-body" tabindex="0"></div>
+        </section>
+
+        <!-- Interactive Chat Section -->
+        <section class="chat-panel" aria-labelledby="chatHeading">
+          <div class="panel-header">
+            <div>
+              <span class="caption-tag">INTERACTIVE SESSION</span>
+              <h3 id="chatHeading" class="panel-title">Tiếp tục hội thoại với Agent</h3>
+            </div>
+            <div class="mode-pill-note">
+              <span class="note-discuss">Thảo luận: Chỉ đọc</span>
+              <span class="note-sep" aria-hidden="true">·</span>
+              <span class="note-execute">Thực thi: Sửa code</span>
+            </div>
+          </div>
+
+          <div id="chatMessages" class="chat-messages" role="log" aria-live="polite" aria-atomic="false"></div>
+
+          <form id="chatForm" class="chat-form">
+            <div class="chat-controls-bar">
+              <div class="chat-role-picker">
+                <label for="chatRole" class="sr-only">Chọn Agent trao đổi</label>
+                <div class="select-wrapper">
+                  <select id="chatRole" aria-label="Chọn vai trò agent"></select>
+                  <span class="select-arrow" aria-hidden="true"></span>
+                </div>
+              </div>
+
+              <div class="chat-mode-picker">
+                <label for="chatMode" class="sr-only">Chế độ trao đổi</label>
+                <div class="select-wrapper">
+                  <select id="chatMode" aria-label="Chọn chế độ trao đổi">
+                    <option value="discuss" selected>Thảo luận · Chỉ đọc</option>
+                    <option value="execute">Thực thi · Cho phép sửa file</option>
+                  </select>
+                  <span class="select-arrow" aria-hidden="true"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="chat-input-row">
+              <div class="chat-textarea-wrap">
+                <label for="chatInput" class="sr-only">Nội dung tin nhắn</label>
+                <textarea id="chatInput" rows="2" placeholder="Thảo luận yêu cầu, phương án và rủi ro…" required></textarea>
+              </div>
+              <button id="chatSubmit" class="primary-button chat-send-btn" type="submit">
+                <span class="btn-spinner" aria-hidden="true"></span>
+                <span class="btn-text">Gửi</span>
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Activity Log Panel (Collapsible Disclosure / Thu gọn mặc định) -->
+        <section class="activity-accordion" aria-labelledby="activityHeading">
+          <button id="toggleLogsBtn" class="activity-toggle-btn" type="button" aria-expanded="false" aria-controls="consoleWrap">
+            <div class="activity-toggle-left">
+              <svg class="chevron-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="9 18 15 12 9 6"></polyline>
+              </svg>
+              <span id="activityHeading" class="activity-toggle-title">Nhật ký sự kiện (Live Activity Log)</span>
+            </div>
+            <div class="activity-toggle-right">
+              <span id="logCountBadge" class="log-count-badge">0 dòng</span>
+            </div>
+          </button>
+
+          <div id="consoleWrap" class="console-wrap is-collapsed">
+            <div class="console-toolbar">
+              <button id="clearLogs" class="secondary-button clear-logs-btn" type="button" aria-label="Xóa nội dung console">
+                <svg class="ui-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                </svg>
+                <span>Xóa màn hình</span>
+              </button>
+            </div>
+            <pre id="console" class="activity-console" tabindex="0" role="region" aria-label="Nhật ký hoạt động từ server"></pre>
+          </div>
+        </section>
       </section>
     </main>
   </div>
 
-  <dialog id="executeDialog" class="confirm-dialog"><form method="dialog"><span class="dialog-icon" aria-hidden="true">!</span><h2 class="heading-6">Cho phép agent sửa workspace?</h2><p class="body-3">Workflow sẽ chuyển sang chế độ thực thi. Coder được phép sửa file và chạy lệnh trong workspace đã chọn.</p><div class="dialog-actions"><button class="secondary-button" value="cancel">Quay lại</button><button class="primary-button" value="confirm">Xác nhận thực thi</button></div></form></dialog>
+  <!-- Execution Confirmation Dialog -->
+  <dialog id="executeDialog" class="confirm-dialog" aria-labelledby="dialogTitle" aria-describedby="dialogDesc">
+    <form method="dialog" class="dialog-content">
+      <div class="dialog-icon-wrap" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+          <line x1="12" y1="9" x2="12" y2="13"></line>
+          <line x1="12" y1="17" x2="12.01" y2="17"></line>
+        </svg>
+      </div>
+      <h2 id="dialogTitle" class="dialog-title">Cho phép agent sửa workspace?</h2>
+      <p id="dialogDesc" class="dialog-body">
+        Workflow sẽ chuyển sang chế độ <strong>Thực thi (Execute)</strong>. Coder được phép sửa file, tạo file và chạy lệnh trong workspace đã chọn.
+      </p>
+      <div class="dialog-actions">
+        <button id="dialogCancelBtn" class="secondary-button" type="button" value="cancel">Quay lại</button>
+        <button id="dialogConfirmBtn" class="primary-button danger-accent-btn" type="button" value="confirm">Xác nhận thực thi</button>
+      </div>
+    </form>
+  </dialog>
+
   <script src="/app.js"></script>
 </body>
 </html>
