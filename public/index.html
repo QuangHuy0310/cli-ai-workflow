@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Điều phối Codex và Antigravity qua workflow Planner, Coder và Tester.">
+  <meta name="theme-color" content="#131209">
+  <title>Agent Workflow Studio</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/picker.css">
+</head>
+<body>
+  <a class="skip-link" href="#mainContent">Đi tới nội dung chính</a>
+  <header class="app-header">
+    <div class="brand-lockup">
+      <span class="brand-mark" aria-hidden="true">AW</span>
+      <div><p class="caption-3">LOCAL ORCHESTRATOR</p><h1 class="title-2">Agent Workflow Studio</h1></div>
+    </div>
+    <div id="connection" class="connection" role="status"><span class="status-dot" aria-hidden="true"></span>Đang kết nối</div>
+  </header>
+
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Điều hướng workflow">
+      <button id="newRun" class="primary-button new-run" type="button">Tạo workflow mới</button>
+      <div class="sidebar-heading"><span class="title-5">Lịch sử</span><span class="caption-5">100 gần nhất</span></div>
+      <div id="runList" class="run-list"></div>
+    </aside>
+
+    <main id="mainContent" class="main-content">
+      <section id="composer" class="composer" aria-labelledby="composerTitle">
+        <div class="intro-block">
+          <span class="eyebrow">MULTI AGENT WORKSPACE</span>
+          <h2 id="composerTitle" class="heading-3">Từ yêu cầu đến bản build<br>trong một luồng rõ ràng.</h2>
+          <p class="body-3">Chọn agent cho từng vai trò, duyệt kế hoạch trước khi sửa code và theo dõi mọi handoff theo thời gian thực.</p>
+          <div class="flow-preview" aria-label="Luồng workflow"><span>Planner</span><i></i><span>Coder</span><i></i><span>Tester</span></div>
+        </div>
+
+        <form id="runForm" class="setup-card">
+          <div class="section-heading"><div><span class="caption-3">THIẾT LẬP</span><h3 class="title-1">Workflow mới</h3></div><span class="security-note">Chạy cục bộ trên máy</span></div>
+          <label class="field field-wide"><span>Workspace</span><input id="workspace" class="workspace-input" value="C:\Projects\work-flow" title="Bấm để chọn thư mục" readonly required><small>Bấm vào đường dẫn để chọn thư mục dự án.</small></label>
+          <div class="field-grid roles">
+            <label class="field"><span>Planner</span><select id="planner"></select></label>
+            <label class="field"><span>Coder</span><select id="coder"></select></label>
+            <label class="field"><span>Tester</span><select id="tester"></select></label>
+          </div>
+          <label class="field field-wide"><span>Chế độ bắt đầu</span><select id="initialMode"><option value="plan" selected>Plan only · lập kế hoạch và chờ duyệt</option><option value="execute">Plan & Execute · chạy toàn bộ workflow</option></select></label>
+          <label class="field field-wide"><span>Yêu cầu</span><textarea id="message" rows="6" placeholder="Mô tả kết quả mong muốn, người dùng và tiêu chí hoàn thành…" required></textarea></label>
+          <div class="form-actions"><span id="hint" class="caption-2">Workflow lưu session riêng cho từng agent.</span><button class="primary-button" type="submit">Bắt đầu workflow</button></div>
+        </form>
+      </section>
+
+      <section id="detail" class="detail hidden" aria-live="polite">
+        <div class="detail-head"><div><span id="runStatus" class="status-badge"></span><h2 id="runTitle" class="heading-5"></h2><p id="runMeta" class="caption-2"></p></div><button id="cancelRun" class="danger-button" type="button">Dừng workflow</button></div>
+        <div id="pipeline" class="pipeline"></div>
+        <section class="chat-panel"><div class="panel-heading"><div><span class="caption-3">SESSION</span><h3 class="title-2">Tiếp tục hội thoại</h3></div><span class="safe-note">Thảo luận chỉ đọc · Thực thi có xác nhận</span></div><div id="chatMessages" class="chat-messages"></div><form id="chatForm" class="chat-form"><label><span class="sr-only">Role bắt đầu</span><select id="chatRole" aria-label="Chọn role"></select></label><label><span class="sr-only">Chế độ chat</span><select id="chatMode" aria-label="Chế độ chat"><option value="discuss" selected>Thảo luận · chỉ đọc</option><option value="execute">Thực thi · sửa code</option></select></label><label class="chat-input-wrap"><span class="sr-only">Tin nhắn</span><textarea id="chatInput" rows="2" placeholder="Thảo luận yêu cầu, phương án và rủi ro…" required></textarea></label><button class="primary-button" type="submit">Gửi</button></form></section>
+        <section class="activity-panel"><div class="panel-heading compact"><div><span class="caption-3">EVENT STREAM</span><h3 class="title-3">Live activity</h3></div><button id="clearLogs" class="secondary-button" type="button">Xóa màn hình</button></div><pre id="console" tabindex="0"></pre></section>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="executeDialog" class="confirm-dialog"><form method="dialog"><span class="dialog-icon" aria-hidden="true">!</span><h2 class="heading-6">Cho phép agent sửa workspace?</h2><p class="body-3">Workflow sẽ chuyển sang chế độ thực thi. Coder được phép sửa file và chạy lệnh trong workspace đã chọn.</p><div class="dialog-actions"><button class="secondary-button" value="cancel">Quay lại</button><button class="primary-button" value="confirm">Xác nhận thực thi</button></div></form></dialog>
+  <script src="/app.js"></script>
+</body>
+</html>

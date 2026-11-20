@@ -1,0 +1,7 @@
+.data/
+node_modules/
+npm-debug.log*
+config.json
+skills/
+__pycache__/
+*.pyc

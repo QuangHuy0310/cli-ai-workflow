@@ -1,0 +1,8 @@
+{
+  "name": "agent-workflow-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first workflow orchestrator for Codex CLI and Antigravity CLI",
+  "scripts": { "start": "node server.js", "check": "node --check server.js" },
+  "engines": { "node": ">=20" }
+}

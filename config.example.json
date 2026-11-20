@@ -1,0 +1,19 @@
+{
+  "port": 4317,
+  "agents": {
+    "codex": {
+      "label": "Codex CLI",
+      "command": "codex",
+      "args": ["exec", "--json", "--color", "never", "--skip-git-repo-check", "--cd", "{workspace}", "--sandbox", "{sandbox}", "-"],
+      "input": "stdin",
+      "eventFormat": "codex-jsonl"
+    },
+    "antigravity": {
+      "label": "Antigravity CLI",
+      "command": "agy",
+      "args": ["-p", "{prompt}", "--output-format", "stream-json"],
+      "input": "argument",
+      "eventFormat": "agy-jsonl"
+    }
+  }
+}
