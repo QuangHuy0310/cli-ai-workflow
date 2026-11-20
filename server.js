@@ -8,22 +8,86 @@ const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const DATA = path.join(ROOT, '.data');
 const RUNS_FILE = path.join(DATA, 'runs.json');
+const SESSIONS_FILE = path.join(DATA, 'improvement-sessions.json');
 const config = JSON.parse(fs.readFileSync(fs.existsSync(path.join(ROOT, 'config.json')) ? path.join(ROOT, 'config.json') : path.join(ROOT, 'config.example.json'), 'utf8'));
 fs.mkdirSync(DATA, { recursive: true });
 
+function loadJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
+
 let runs = loadJson(RUNS_FILE, []);
+let improvementSessions = loadJson(SESSIONS_FILE, []);
+
+// Recover dangling running improvement sessions on server start: pause them cleanly
+let modifiedSessions = false;
+for (const s of improvementSessions) {
+  if (['running', 'analyzing', 'planning', 'coding', 'testing'].includes(s.status)) {
+    s.status = 'paused';
+    s.stopReason = 'Server đã khởi động lại (Tạm dừng phiên)';
+    s.updatedAt = new Date().toISOString();
+    modifiedSessions = true;
+  }
+}
+
 const clients = new Map();
+const sessionClients = new Map();
 const processes = new Map();
 
-function loadJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
-function saveRuns() { fs.writeFileSync(RUNS_FILE, JSON.stringify(runs.slice(0, 100), null, 2)); }
-function sendJson(res, status, value) { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
-function readBody(req) { return new Promise((resolve, reject) => { let body = ''; req.on('data', c => { body += c; if (body.length > 1_000_000) reject(new Error('Request too large')); }); req.on('end', () => { try { resolve(body ? JSON.parse(body) : {}); } catch { reject(new Error('Invalid JSON')); } }); req.on('error', reject); }); }
-function emit(run, type, payload = {}) { const event = { at: new Date().toISOString(), type, ...payload }; run.events.push(event); run.updatedAt = event.at; saveRuns(); for (const res of clients.get(run.id) || []) res.write(`data: ${JSON.stringify(event)}\n\n`); }
-function safeWorkspace(value) { const resolved = path.resolve(value || ROOT); if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) throw new Error('Workspace does not exist'); return resolved; }
-function commandLooksAvailable(command) { if (!command) return false; if (path.isAbsolute(command)) return fs.existsSync(command); const ext = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']; return (process.env.PATH || '').split(path.delimiter).some(dir => ext.some(e => fs.existsSync(path.join(dir, command + e)))); }
-function publicAgents() { return Object.fromEntries(Object.entries(config.agents).map(([id, a]) => [id, { id, label: a.label || id, command: a.command, available: commandLooksAvailable(a.command) }])); }
-function interpolate(value, ctx) { return value.replaceAll('{workspace}', ctx.workspace).replaceAll('{sandbox}', ctx.sandbox).replaceAll('{prompt}', ctx.prompt); }
+function saveRuns() { try { fs.writeFileSync(RUNS_FILE, JSON.stringify(runs.slice(0, 100), null, 2)); } catch {} }
+function saveSessions() { try { fs.writeFileSync(SESSIONS_FILE, JSON.stringify(improvementSessions.slice(0, 50), null, 2)); } catch {} }
+
+if (modifiedSessions) saveSessions();
+
+function sendJson(res, status, value) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(value));
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', c => { body += c; if (body.length > 1_000_000) reject(new Error('Request too large')); });
+    req.on('end', () => { try { resolve(body ? JSON.parse(body) : {}); } catch { reject(new Error('Invalid JSON')); } });
+    req.on('error', reject);
+  });
+}
+
+function emit(run, type, payload = {}) {
+  const event = { at: new Date().toISOString(), type, ...payload };
+  run.events.push(event);
+  run.updatedAt = event.at;
+  saveRuns();
+  for (const res of clients.get(run.id) || []) res.write(`data: ${JSON.stringify(event)}\n\n`);
+}
+
+function emitSession(session, type, payload = {}) {
+  const event = { at: new Date().toISOString(), type, ...payload };
+  session.events ||= [];
+  session.events.push(event);
+  session.updatedAt = event.at;
+  saveSessions();
+  for (const res of sessionClients.get(session.id) || []) res.write(`data: ${JSON.stringify(event)}\n\n`);
+}
+
+function safeWorkspace(value) {
+  const resolved = path.resolve(value || ROOT);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) throw new Error('Workspace does not exist');
+  return resolved;
+}
+
+function commandLooksAvailable(command) {
+  if (!command) return false;
+  if (path.isAbsolute(command)) return fs.existsSync(command);
+  const ext = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  return (process.env.PATH || '').split(path.delimiter).some(dir => ext.some(e => fs.existsSync(path.join(dir, command + e))));
+}
+
+function publicAgents() {
+  return Object.fromEntries(Object.entries(config.agents).map(([id, a]) => [id, { id, label: a.label || id, command: a.command, available: commandLooksAvailable(a.command) }]));
+}
+
+function interpolate(value, ctx) {
+  return value.replaceAll('{workspace}', ctx.workspace).replaceAll('{sandbox}', ctx.sandbox).replaceAll('{prompt}', ctx.prompt);
+}
 
 function findWorkspaceDesignSkills(workspace) {
   const roots = ['.agents/skills', '.codex/skills', '.claude/skills'].map(relative => path.join(workspace, relative));
@@ -54,7 +118,9 @@ function selectWindowsDirectory() {
     const script = ['Add-Type -AssemblyName System.Windows.Forms', '$d = New-Object System.Windows.Forms.FolderBrowserDialog', "$d.Description = 'Chọn workspace cho workflow'", '$d.ShowNewFolderButton = $true', "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $d.SelectedPath }"].join('; ');
     const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { windowsHide: false, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
-    child.stdout.on('data', c => out += c.toString()); child.stderr.on('data', c => err += c.toString()); child.on('error', reject);
+    child.stdout.on('data', c => out += c.toString());
+    child.stderr.on('data', c => err += c.toString());
+    child.on('error', reject);
     child.on('close', code => code === 0 ? resolve(out.trim()) : reject(new Error(err.trim() || `Folder picker exited with code ${code}`)));
   });
 }
@@ -66,18 +132,9 @@ function rolePrompt(run, role) {
   if (role === 'coder') return `${common}\n\nImplement the request in the workspace. Run focused checks where useful. Finish with a concise summary of changed files and remaining risks.${designSkillInstruction(run.workspace, run.message)}`;
   return `${common}\n\nAct as an independent tester. Inspect the implementation, run relevant tests/checks, and report PASS or FAIL with concrete evidence. Do not modify source files.`;
 }
+
 function extractCodexText(line) { try { const e = JSON.parse(line); if (e.type === 'item.completed' && e.item?.type === 'agent_message') return e.item.text || ''; } catch {} return ''; }
 function extractAgyText(line) { try { const e = JSON.parse(line); if (e.event === 'step_update') return e.step_update?.text_delta || ''; if (e.event === 'result') return e.result?.response || e.result?.error || ''; } catch {} return ''; }
-function recoverStoredSessions() {
-  for (const run of runs) for (const step of run.steps || []) {
-    if (step.sessionId) continue;
-    for (const line of step.logs || []) try {
-      const event = JSON.parse(line);
-      step.sessionId = event.thread_id || event.conversation_id || event.init?.conversation_id || event.result?.conversation_id || step.sessionId;
-    } catch {}
-  }
-}
-recoverStoredSessions();
 
 function buildInvocation(adapter, step, prompt, workspace, sandbox) {
   if (step.sessionId && adapter.eventFormat === 'codex-jsonl') return { args: ['exec', 'resume', '--json', '--skip-git-repo-check', '-c', `sandbox_mode="${sandbox}"`, step.sessionId, '-'], stdin: prompt };
@@ -87,19 +144,19 @@ function buildInvocation(adapter, step, prompt, workspace, sandbox) {
   return { args, stdin: adapter.input === 'argument' ? null : prompt };
 }
 
-function runAgent(run, step, promptOverride = null, sandboxOverride = null) {
+function runAgent(context, step, promptOverride = null, sandboxOverride = null, emitter = emit) {
   return new Promise((resolve, reject) => {
     const adapter = config.agents[step.agent];
     if (!adapter) return reject(new Error(`Unknown agent: ${step.agent}`));
-    const prompt = promptOverride || rolePrompt(run, step.role);
+    const prompt = promptOverride || rolePrompt(context, step.role);
     const sandbox = sandboxOverride || (step.role === 'coder' ? 'workspace-write' : 'read-only');
-    const invocation = buildInvocation(adapter, step, prompt, run.workspace, sandbox);
+    const invocation = buildInvocation(adapter, step, prompt, context.workspace, sandbox);
     step.status = 'running'; step.startedAt = new Date().toISOString(); step.logs = [];
     const selectedSkill = prompt.match(/- ([^\r\n]*SKILL\.md)/)?.[1];
-    if (selectedSkill) emit(run, 'skill.selected', { stepId: step.id, role: step.role, skill: selectedSkill });
-    emit(run, 'step.started', { stepId: step.id, role: step.role, agent: step.agent, resumed: Boolean(step.sessionId) });
-    const child = spawn(adapter.command, invocation.args, { cwd: run.workspace, shell: false, windowsHide: true, env: process.env });
-    processes.set(run.id, child);
+    if (selectedSkill) emitter(context, 'skill.selected', { stepId: step.id, role: step.role, skill: selectedSkill });
+    emitter(context, 'step.started', { stepId: step.id, role: step.role, agent: step.agent, resumed: Boolean(step.sessionId) });
+    const child = spawn(adapter.command, invocation.args, { cwd: context.workspace, shell: false, windowsHide: true, env: process.env });
+    processes.set(context.id, child);
     let output = '', buffer = '', sawTurnCompleted = false, completionTimer = null;
     const consume = chunk => {
       output += chunk.toString(); buffer += chunk.toString(); const lines = buffer.split(/\r?\n/); buffer = lines.pop();
@@ -108,10 +165,10 @@ function runAgent(run, step, promptOverride = null, sandboxOverride = null) {
           const event = JSON.parse(line);
           if (adapter.eventFormat === 'codex-jsonl' && event.type === 'thread.started') step.sessionId = event.thread_id;
           if (adapter.eventFormat === 'agy-jsonl') step.sessionId = event.conversation_id || event.init?.conversation_id || event.result?.conversation_id || step.sessionId;
-          if (adapter.eventFormat === 'codex-jsonl' && event.type === 'turn.completed' && !sawTurnCompleted) { sawTurnCompleted = true; completionTimer = setTimeout(() => { if (processes.get(run.id) === child) child.kill(); }, 300); }
+          if (adapter.eventFormat === 'codex-jsonl' && event.type === 'turn.completed' && !sawTurnCompleted) { sawTurnCompleted = true; completionTimer = setTimeout(() => { if (processes.get(context.id) === child) child.kill(); }, 300); }
         } catch {}
         const display = adapter.eventFormat === 'codex-jsonl' ? extractCodexText(line) : adapter.eventFormat === 'agy-jsonl' ? extractAgyText(line) : line;
-        step.logs.push(line.slice(0, 4000)); emit(run, 'step.log', { stepId: step.id, stream: 'stdout', text: display || line.slice(0, 1200) });
+        step.logs.push(line.slice(0, 4000)); emitter(context, 'step.log', { stepId: step.id, stream: 'stdout', text: display || line.slice(0, 1200) });
       }
     };
     child.stdout.on('data', consume);
@@ -119,18 +176,18 @@ function runAgent(run, step, promptOverride = null, sandboxOverride = null) {
       const text = chunk.toString();
       step.logs.push(text.slice(0, 4000));
       const isPostmanAuthNoise = text.includes('AuthRequiredError') && text.includes('mcp.postman.com');
-      if (!isPostmanAuthNoise) emit(run, 'step.log', { stepId: step.id, stream: 'stderr', text: text.slice(0, 1200) });
+      if (!isPostmanAuthNoise) emitter(context, 'step.log', { stepId: step.id, stream: 'stderr', text: text.slice(0, 1200) });
     });
     child.on('error', reject);
     child.on('close', code => {
-      if (completionTimer) clearTimeout(completionTimer); processes.delete(run.id); if (buffer.trim()) consume('\n');
+      if (completionTimer) clearTimeout(completionTimer); processes.delete(context.id); if (buffer.trim()) consume('\n');
       step.exitCode = code; step.finishedAt = new Date().toISOString();
       const extractor = adapter.eventFormat === 'agy-jsonl' ? extractAgyText : extractCodexText;
       const messages = step.logs.map(extractor).filter(Boolean);
       step.output = ['codex-jsonl', 'agy-jsonl'].includes(adapter.eventFormat) ? (messages.at(-1) || output.trim()) : output.trim();
-      if (run.status === 'cancelled') return resolve(step.output);
-      if (code === 0 || sawTurnCompleted) { step.status = 'completed'; emit(run, 'step.completed', { stepId: step.id, output: step.output, sessionId: step.sessionId }); resolve(step.output); }
-      else { step.status = 'failed'; emit(run, 'step.failed', { stepId: step.id, exitCode: code }); reject(new Error(`${step.agent} exited with code ${code}`)); }
+      if (context.status === 'cancelled' || context.status === 'paused') return resolve(step.output);
+      if (code === 0 || sawTurnCompleted) { step.status = 'completed'; emitter(context, 'step.completed', { stepId: step.id, output: step.output, sessionId: step.sessionId }); resolve(step.output); }
+      else { step.status = 'failed'; emitter(context, 'step.failed', { stepId: step.id, exitCode: code }); reject(new Error(`${step.agent} exited with code ${code}`)); }
     });
     if (invocation.stdin !== null) { child.stdin.write(invocation.stdin); child.stdin.end(); }
   });
@@ -147,6 +204,7 @@ async function execute(run, startIndex = 0) {
     }
   } catch (error) { if (run.status !== 'cancelled') { run.status = 'failed'; run.error = error.message; emit(run, 'run.failed', { error: error.message }); } }
 }
+
 async function continueChat(run, step, message, mode) {
   run.status = 'running'; run.chat ||= []; emit(run, 'run.started');
   const userMessage = { id: randomUUID(), role: 'user', target: step.role, mode, text: message, at: new Date().toISOString() }; run.chat.push(userMessage); emit(run, 'chat.message', { message: userMessage });
@@ -175,11 +233,304 @@ async function continueChat(run, step, message, mode) {
   catch (error) { run.status = 'failed'; run.error = error.message; emit(run, 'run.failed', { error: error.message }); }
 }
 
+// ==========================================================================
+// CONTINUOUS SELF-IMPROVEMENT LOOP ORCHESTRATION
+// ==========================================================================
+
+function extractJsonBlock(text) {
+  if (!text) return null;
+  const match = text.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/) || text.match(/(\{[\s\S]*?"hasImprovement"[\s\S]*?\})/);
+  if (match) {
+    try { return JSON.parse(match[1]); } catch {}
+  }
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try { return JSON.parse(trimmed); } catch {}
+  }
+  return null;
+}
+
+function analyzerPrompt(session) {
+  const completed = (session.cycles || [])
+    .filter(c => c.status === 'completed' && c.improvement?.title)
+    .map(c => `- [Vòng ${c.cycleNumber}] ${c.improvement.title}: ${c.improvement.problem}`)
+    .join('\n') || '(Chưa có)';
+
+  return `You are an automated software quality analyzer for the workspace: ${session.workspace}.
+Analysis Scope: ${session.scope.join(', ')}.
+Completed improvements from previous cycles:
+${completed}
+
+TASK:
+Inspect the workspace files. Propose ONE specific, high-priority, realistic improvement within the allowed scope that has NOT been done yet.
+Do NOT propose subjective restyling, giant rewrites, or dependency updates.
+Do NOT modify any files.
+
+OUTPUT FORMAT:
+You MUST respond with a single valid JSON block enclosed in \`\`\`json ... \`\`\`:
+\`\`\`json
+{
+  "hasImprovement": true,
+  "title": "Short descriptive title of improvement",
+  "category": "ui | functionality | workflow | code_quality",
+  "problem": "Clear description of issue or missing capability",
+  "evidence": "Specific file paths, lines, or behavioral flaws observed",
+  "impact": 8,
+  "confidence": 9,
+  "effort": 3,
+  "risk": 2,
+  "priority": 36,
+  "proposedScope": "Files or components to adjust",
+  "acceptanceCriteria": "Concrete testable criteria to verify completion"
+}
+\`\`\`
+If no significant improvements remain within scope, respond with:
+\`\`\`json
+{
+  "hasImprovement": false,
+  "reason": "Workspace meets quality standards within the selected scope."
+}
+\`\`\``;
+}
+
+async function runImprovementCycle(session) {
+  if (session.status !== 'running') return;
+
+  if (session.completedCycles >= session.maxCycles) {
+    session.status = 'completed';
+    session.stopReason = `Đã hoàn thành tối đa ${session.maxCycles} vòng lặp.`;
+    session.stoppedAt = new Date().toISOString();
+    emitSession(session, 'session.completed', { reason: session.stopReason });
+    return;
+  }
+
+  const cycleNumber = session.cycles.length + 1;
+  const cycle = {
+    id: randomUUID(),
+    cycleNumber,
+    status: 'analyzing',
+    improvement: null,
+    plan: '',
+    steps: [],
+    retryCount: 0,
+    testResult: null,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    error: null
+  };
+  session.cycles.push(cycle);
+  session.currentCycleId = cycle.id;
+  session.phase = 'analyzing';
+  emitSession(session, 'cycle.started', { cycle });
+
+  try {
+    // 1. ANALYZER
+    const analyzerAgent = session.settings.agents.analyzer || session.settings.agents.planner;
+    const analyzerStep = { id: randomUUID(), role: 'analyzer', agent: analyzerAgent, status: 'queued', output: '', logs: [] };
+    cycle.steps.push(analyzerStep);
+    emitSession(session, 'step.started', { cycleId: cycle.id, stepId: analyzerStep.id, role: 'analyzer' });
+
+    const analyzerOutput = await runAgent(session, analyzerStep, analyzerPrompt(session), 'read-only', emitSession);
+    if (session.status !== 'running') return;
+
+    let parsed = extractJsonBlock(analyzerOutput);
+    if (!parsed) {
+      cycle.status = 'blocked';
+      session.status = 'blocked';
+      session.stopReason = 'Analyzer không trả về đúng định dạng JSON yêu cầu.';
+      session.stoppedAt = new Date().toISOString();
+      emitSession(session, 'session.failed', { error: session.stopReason });
+      return;
+    }
+
+    if (!parsed.hasImprovement) {
+      session.emptyAnalysisCount = (session.emptyAnalysisCount || 0) + 1;
+      cycle.status = 'completed';
+      cycle.finishedAt = new Date().toISOString();
+      emitSession(session, 'cycle.completed', { cycleId: cycle.id, empty: true });
+
+      if (session.emptyAnalysisCount >= 2) {
+        session.status = 'completed';
+        session.stopReason = 'Không phát hiện thêm cải tiến có giá trị sau 2 lượt khảo sát liên tiếp.';
+        session.stoppedAt = new Date().toISOString();
+        emitSession(session, 'session.completed', { reason: session.stopReason });
+        return;
+      }
+      setImmediate(() => runImprovementCycle(session));
+      return;
+    }
+
+    session.emptyAnalysisCount = 0;
+    cycle.improvement = parsed;
+    emitSession(session, 'cycle.analysis_completed', { cycleId: cycle.id, improvement: parsed });
+
+    // 2. PLANNER
+    if (session.status !== 'running') return;
+    cycle.status = 'planning';
+    session.phase = 'planning';
+    const plannerAgent = session.settings.agents.planner;
+    const plannerStep = { id: randomUUID(), role: 'planner', agent: plannerAgent, status: 'queued', output: '', logs: [] };
+    cycle.steps.push(plannerStep);
+
+    const plannerPrompt = `You are the Planner in an automated continuous improvement workflow.
+Workspace: ${session.workspace}
+Selected Improvement: ${cycle.improvement.title}
+Category: ${cycle.improvement.category}
+Problem: ${cycle.improvement.problem}
+Evidence: ${cycle.improvement.evidence}
+Proposed Scope: ${cycle.improvement.proposedScope}
+Acceptance Criteria: ${cycle.improvement.acceptanceCriteria}
+
+TASK:
+Inspect the workspace read-only.
+Produce a concise, clear implementation plan and confirm exact files to modify.
+Do NOT modify files.
+Do NOT install or change dependencies or git state.`;
+
+    const plannerOutput = await runAgent(session, plannerStep, plannerPrompt, 'read-only', emitSession);
+    if (session.status !== 'running') return;
+    cycle.plan = plannerOutput;
+    emitSession(session, 'cycle.plan_completed', { cycleId: cycle.id, plan: plannerOutput });
+
+    // 3. CODER & TESTER (With Retry loop up to maxRetriesPerCycle)
+    let isPass = false;
+    let attempt = 0;
+    let testerOutput = '';
+
+    while (attempt <= (session.maxRetriesPerCycle || 1)) {
+      if (session.status !== 'running') return;
+      cycle.status = 'coding';
+      session.phase = 'coding';
+      const coderAgent = session.settings.agents.coder;
+      const coderStep = { id: randomUUID(), role: attempt === 0 ? 'coder' : 'coder_retry', agent: coderAgent, status: 'queued', output: '', logs: [] };
+      cycle.steps.push(coderStep);
+
+      const coderPrompt = attempt === 0
+        ? `EXECUTION WORKFLOW IS APPROVED.
+You are the Coder for this improvement cycle.
+Workspace: ${session.workspace}
+Improvement: ${cycle.improvement.title}
+Plan:
+${cycle.plan}
+Acceptance Criteria:
+${cycle.improvement.acceptanceCriteria}
+
+GUARDRAILS:
+- Implement ONLY the changes needed for this improvement.
+- Do NOT run git commit, checkout, clean, or reset.
+- Do NOT add or remove dependencies in package.json.
+- Do NOT edit secrets, .env files, or credentials.
+- Run focused checks to verify your implementation.
+Finish with a concise summary of changed files.`
+        : `EXECUTION WORKFLOW IS APPROVED.
+You are the Coder fixing issues reported by the Tester.
+Workspace: ${session.workspace}
+Improvement: ${cycle.improvement.title}
+Acceptance Criteria:
+${cycle.improvement.acceptanceCriteria}
+Tester Feedback:
+${testerOutput}
+
+TASK:
+Fix the reported defects to satisfy the acceptance criteria. Do not expand scope.`;
+
+      const coderOutput = await runAgent(session, coderStep, coderPrompt, 'workspace-write', emitSession);
+      if (session.status !== 'running') return;
+
+      // 4. TESTER
+      cycle.status = 'testing';
+      session.phase = 'testing';
+      const testerAgent = session.settings.agents.tester;
+      const testerStep = { id: randomUUID(), role: attempt === 0 ? 'tester' : 'tester_retry', agent: testerAgent, status: 'queued', output: '', logs: [] };
+      cycle.steps.push(testerStep);
+
+      const testerPrompt = `You are an independent Tester for this improvement cycle.
+Workspace: ${session.workspace}
+Improvement: ${cycle.improvement.title}
+Acceptance Criteria:
+${cycle.improvement.acceptanceCriteria}
+Coder Output:
+${coderOutput}
+
+TASK:
+Independently inspect the workspace and changes made by the Coder.
+Run relevant verification checks or tests to confirm acceptance criteria.
+Provide concrete evidence of your checks.
+You MUST conclude your response with an explicit verdict line:
+VERDICT: PASS
+or
+VERDICT: FAIL - <concise reason>
+Do NOT modify source files.`;
+
+      testerOutput = await runAgent(session, testerStep, testerPrompt, 'read-only', emitSession);
+      if (session.status !== 'running') return;
+
+      isPass = /VERDICT:\s*PASS/i.test(testerOutput) && !/VERDICT:\s*FAIL/i.test(testerOutput);
+      if (isPass) {
+        break;
+      }
+
+      attempt++;
+      cycle.retryCount = attempt;
+      if (attempt <= (session.maxRetriesPerCycle || 1)) {
+        emitSession(session, 'cycle.retrying', { cycleId: cycle.id, attempt });
+      }
+    }
+
+    if (isPass) {
+      cycle.testResult = { pass: true, evidence: testerOutput.slice(0, 1500) };
+      cycle.status = 'completed';
+      cycle.finishedAt = new Date().toISOString();
+      session.completedCycles++;
+      emitSession(session, 'cycle.completed', { cycleId: cycle.id, cycle });
+
+      if (session.completedCycles >= session.maxCycles) {
+        session.status = 'completed';
+        session.stopReason = `Đã hoàn thành tối đa ${session.maxCycles} vòng lặp.`;
+        session.stoppedAt = new Date().toISOString();
+        emitSession(session, 'session.completed', { reason: session.stopReason });
+      } else {
+        setImmediate(() => runImprovementCycle(session));
+      }
+    } else {
+      cycle.testResult = { pass: false, evidence: testerOutput.slice(0, 1500) };
+      cycle.status = 'failed';
+      cycle.finishedAt = new Date().toISOString();
+      session.status = 'failed';
+      session.stopReason = 'Tester báo FAIL sau khi đã thử sửa lại.';
+      session.stoppedAt = new Date().toISOString();
+      emitSession(session, 'cycle.failed', { cycleId: cycle.id, cycle });
+      emitSession(session, 'session.failed', { error: session.stopReason });
+    }
+  } catch (err) {
+    if (session.status !== 'cancelled' && session.status !== 'paused') {
+      cycle.status = 'failed';
+      cycle.error = err.message;
+      session.status = 'failed';
+      session.error = err.message;
+      session.stoppedAt = new Date().toISOString();
+      emitSession(session, 'session.failed', { error: err.message });
+    }
+  }
+}
+
+// ==========================================================================
+// HTTP SERVER & API ROUTES
+// ==========================================================================
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
-    if (req.method === 'GET' && url.pathname === '/api/bootstrap') return sendJson(res, 200, { agents: publicAgents(), runs });
-    if (req.method === 'POST' && url.pathname === '/api/select-directory') { const selected = await selectWindowsDirectory(); return sendJson(res, 200, { path: selected || null, cancelled: !selected }); }
+    if (req.method === 'GET' && url.pathname === '/api/bootstrap') {
+      return sendJson(res, 200, { agents: publicAgents(), runs, improvementSessions });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/select-directory') {
+      const selected = await selectWindowsDirectory();
+      return sendJson(res, 200, { path: selected || null, cancelled: !selected });
+    }
+
+    // --- WORKFLOW RUNS ENDPOINTS ---
     if (req.method === 'POST' && url.pathname === '/api/runs') {
       const body = await readBody(req); if (!body.message?.trim()) return sendJson(res, 400, { error: 'Message is required' });
       const workspace = safeWorkspace(body.workspace), roles = ['planner', 'coder', 'tester']; for (const role of roles) if (!config.agents[body.agents?.[role]]) return sendJson(res, 400, { error: `Choose an agent for ${role}` });
@@ -187,16 +538,177 @@ const server = http.createServer(async (req, res) => {
       const now = new Date().toISOString(), run = { id: randomUUID(), title: body.message.trim().slice(0, 80), message: body.message.trim(), workspace, initialMode, status: 'queued', createdAt: now, updatedAt: now, events: [], chat: [], steps: roles.map(role => ({ id: randomUUID(), role, agent: body.agents[role], status: 'queued', output: '', logs: [], sessionId: null })) };
       runs.unshift(run); saveRuns(); sendJson(res, 201, run); setImmediate(() => execute(run)); return;
     }
+
     const chat = url.pathname.match(/^\/api\/runs\/([^/]+)\/chat$/);
-    if (req.method === 'POST' && chat) { const run = runs.find(r => r.id === chat[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' }); if (processes.has(run.id)) return sendJson(res, 409, { error: 'Workflow is already running' }); const body = await readBody(req); const step = run.steps.find(s => s.role === body.role); if (!step) return sendJson(res, 400, { error: 'Invalid role' }); if (!body.message?.trim()) return sendJson(res, 400, { error: 'Message is required' }); const mode = body.mode === 'execute' ? 'execute' : 'discuss'; if (!step.sessionId) return sendJson(res, 409, { error: 'Role này chưa có session để tiếp tục. Hãy chạy step đó trước.' }); sendJson(res, 202, run); setImmediate(() => continueChat(run, step, body.message.trim(), mode)); return; }
+    if (req.method === 'POST' && chat) {
+      const run = runs.find(r => r.id === chat[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' });
+      if (processes.has(run.id)) return sendJson(res, 409, { error: 'Workflow is already running' });
+      const body = await readBody(req); const step = run.steps.find(s => s.role === body.role);
+      if (!step) return sendJson(res, 400, { error: 'Invalid role' }); if (!body.message?.trim()) return sendJson(res, 400, { error: 'Message is required' });
+      const mode = body.mode === 'execute' ? 'execute' : 'discuss';
+      if (!step.sessionId) return sendJson(res, 409, { error: 'Role này chưa có session để tiếp tục. Hãy chạy step đó trước.' });
+      sendJson(res, 202, run); setImmediate(() => continueChat(run, step, body.message.trim(), mode)); return;
+    }
+
     const cancel = url.pathname.match(/^\/api\/runs\/([^/]+)\/cancel$/);
-    if (req.method === 'POST' && cancel) { const run = runs.find(r => r.id === cancel[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' }); run.status = 'cancelled'; processes.get(run.id)?.kill(); emit(run, 'run.cancelled'); return sendJson(res, 200, run); }
+    if (req.method === 'POST' && cancel) {
+      const run = runs.find(r => r.id === cancel[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' });
+      run.status = 'cancelled'; processes.get(run.id)?.kill(); emit(run, 'run.cancelled'); return sendJson(res, 200, run);
+    }
+
     const retry = url.pathname.match(/^\/api\/runs\/([^/]+)\/steps\/([^/]+)\/retry$/);
-    if (req.method === 'POST' && retry) { const run = runs.find(r => r.id === retry[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' }); if (processes.has(run.id)) return sendJson(res, 409, { error: 'Workflow is already running' }); const startIndex = run.steps.findIndex(s => s.id === retry[2]); if (startIndex < 0 || run.steps[startIndex].status !== 'failed') return sendJson(res, 409, { error: 'Only a failed step can be retried' }); for (const step of run.steps.slice(startIndex)) { step.status = 'queued'; step.output = ''; step.logs = []; } run.status = 'queued'; delete run.error; emit(run, 'run.retrying', { stepId: retry[2] }); sendJson(res, 202, run); setImmediate(() => execute(run, startIndex)); return; }
+    if (req.method === 'POST' && retry) {
+      const run = runs.find(r => r.id === retry[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' });
+      if (processes.has(run.id)) return sendJson(res, 409, { error: 'Workflow is already running' });
+      const startIndex = run.steps.findIndex(s => s.id === retry[2]);
+      if (startIndex < 0 || run.steps[startIndex].status !== 'failed') return sendJson(res, 409, { error: 'Only a failed step can be retried' });
+      for (const step of run.steps.slice(startIndex)) { step.status = 'queued'; step.output = ''; step.logs = []; }
+      run.status = 'queued'; delete run.error; emit(run, 'run.retrying', { stepId: retry[2] }); sendJson(res, 202, run); setImmediate(() => execute(run, startIndex)); return;
+    }
+
     const stream = url.pathname.match(/^\/api\/runs\/([^/]+)\/events$/);
-    if (req.method === 'GET' && stream) { const run = runs.find(r => r.id === stream[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' }); res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' }); res.write(`data: ${JSON.stringify({ type: 'snapshot', run })}\n\n`); const set = clients.get(run.id) || new Set(); set.add(res); clients.set(run.id, set); req.on('close', () => set.delete(res)); return; }
-    if (req.method === 'GET') { const relative = url.pathname === '/' ? 'index.html' : url.pathname.slice(1), file = path.resolve(PUBLIC, relative); if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return sendJson(res, 404, { error: 'Not found' }); const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' }; res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream' }); fs.createReadStream(file).pipe(res); return; }
+    if (req.method === 'GET' && stream) {
+      const run = runs.find(r => r.id === stream[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' });
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+      res.write(`data: ${JSON.stringify({ type: 'snapshot', run })}\n\n`);
+      const set = clients.get(run.id) || new Set(); set.add(res); clients.set(run.id, set); req.on('close', () => set.delete(res)); return;
+    }
+
+    // --- CONTINUOUS IMPROVEMENT SESSIONS ENDPOINTS ---
+    if (req.method === 'GET' && url.pathname === '/api/improvement-sessions') {
+      return sendJson(res, 200, { sessions: improvementSessions });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/improvement-sessions') {
+      const body = await readBody(req);
+      const workspace = safeWorkspace(body.workspace);
+
+      // Guard: No two active sessions on same workspace simultaneously
+      const hasActive = improvementSessions.some(s => s.workspace === workspace && ['running', 'analyzing', 'planning', 'coding', 'testing'].includes(s.status));
+      if (hasActive) {
+        return sendJson(res, 409, { error: 'Đang có một phiên tự động cải tiến đang hoạt động trên workspace này.' });
+      }
+
+      const agents = body.agents || {};
+      for (const role of ['planner', 'coder', 'tester']) {
+        if (!config.agents[agents[role]]) return sendJson(res, 400, { error: `Cần chọn agent hợp lệ cho ${role}` });
+      }
+
+      const now = new Date().toISOString();
+      const maxCycles = Math.min(Math.max(parseInt(body.maxCycles, 10) || 5, 1), 10);
+      const scope = Array.isArray(body.scope) && body.scope.length ? body.scope : ['ui', 'functionality', 'workflow', 'code_quality'];
+
+      const session = {
+        id: randomUUID(),
+        workspace,
+        status: 'running',
+        phase: 'analyzing',
+        scope,
+        maxCycles,
+        completedCycles: 0,
+        maxRetriesPerCycle: 1,
+        emptyAnalysisCount: 0,
+        createdAt: now,
+        updatedAt: now,
+        stoppedAt: null,
+        stopReason: null,
+        currentCycleId: null,
+        cycles: [],
+        settings: {
+          agents: {
+            analyzer: agents.analyzer || agents.planner,
+            planner: agents.planner,
+            coder: agents.coder,
+            tester: agents.tester
+          }
+        },
+        events: [],
+        error: null
+      };
+
+      improvementSessions.unshift(session);
+      saveSessions();
+      sendJson(res, 201, session);
+      setImmediate(() => runImprovementCycle(session));
+      return;
+    }
+
+    const impSessionDetail = url.pathname.match(/^\/api\/improvement-sessions\/([^/]+)$/);
+    if (req.method === 'GET' && impSessionDetail) {
+      const session = improvementSessions.find(s => s.id === impSessionDetail[1]);
+      if (!session) return sendJson(res, 404, { error: 'Session not found' });
+      return sendJson(res, 200, session);
+    }
+
+    const impSessionStream = url.pathname.match(/^\/api\/improvement-sessions\/([^/]+)\/events$/);
+    if (req.method === 'GET' && impSessionStream) {
+      const session = improvementSessions.find(s => s.id === impSessionStream[1]);
+      if (!session) return sendJson(res, 404, { error: 'Session not found' });
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+      res.write(`data: ${JSON.stringify({ type: 'snapshot', session })}\n\n`);
+      const set = sessionClients.get(session.id) || new Set();
+      set.add(res);
+      sessionClients.set(session.id, set);
+      req.on('close', () => set.delete(res));
+      return;
+    }
+
+    const impSessionPause = url.pathname.match(/^\/api\/improvement-sessions\/([^/]+)\/pause$/);
+    if (req.method === 'POST' && impSessionPause) {
+      const session = improvementSessions.find(s => s.id === impSessionPause[1]);
+      if (!session) return sendJson(res, 404, { error: 'Session not found' });
+      session.status = 'paused';
+      session.stopReason = 'Người dùng tạm dừng phiên.';
+      processes.get(session.id)?.kill();
+      emitSession(session, 'session.paused');
+      return sendJson(res, 200, session);
+    }
+
+    const impSessionResume = url.pathname.match(/^\/api\/improvement-sessions\/([^/]+)\/resume$/);
+    if (req.method === 'POST' && impSessionResume) {
+      const session = improvementSessions.find(s => s.id === impSessionResume[1]);
+      if (!session) return sendJson(res, 404, { error: 'Session not found' });
+      if (session.status !== 'paused') return sendJson(res, 409, { error: 'Session is not paused' });
+
+      // Guard: No duplicate active session on workspace
+      const hasActive = improvementSessions.some(s => s.id !== session.id && s.workspace === session.workspace && ['running', 'analyzing', 'planning', 'coding', 'testing'].includes(s.status));
+      if (hasActive) {
+        return sendJson(res, 409, { error: 'Đang có một phiên khác hoạt động trên workspace này.' });
+      }
+
+      session.status = 'running';
+      session.stopReason = null;
+      emitSession(session, 'session.resumed');
+      setImmediate(() => runImprovementCycle(session));
+      return sendJson(res, 200, session);
+    }
+
+    const impSessionCancel = url.pathname.match(/^\/api\/improvement-sessions\/([^/]+)\/cancel$/);
+    if (req.method === 'POST' && impSessionCancel) {
+      const session = improvementSessions.find(s => s.id === impSessionCancel[1]);
+      if (!session) return sendJson(res, 404, { error: 'Session not found' });
+      session.status = 'cancelled';
+      session.stopReason = 'Người dùng đã dừng phiên.';
+      session.stoppedAt = new Date().toISOString();
+      processes.get(session.id)?.kill();
+      emitSession(session, 'session.cancelled');
+      return sendJson(res, 200, session);
+    }
+
+    // Static Assets
+    if (req.method === 'GET') {
+      const relative = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+      const file = path.resolve(PUBLIC, relative);
+      if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return sendJson(res, 404, { error: 'Not found' });
+      const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+      res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream' });
+      fs.createReadStream(file).pipe(res);
+      return;
+    }
+
     sendJson(res, 404, { error: 'Not found' });
   } catch (error) { sendJson(res, 400, { error: error.message }); }
 });
-server.listen(config.port || 4317, '127.0.0.1', () => console.log(`Agent Workflow Studio: http://127.0.0.1:${config.port || 4317}`));
+
+const PORT = process.env.PORT || config.port || 4317;
+server.listen(PORT, '127.0.0.1', () => console.log(`Agent Workflow Studio: http://127.0.0.1:${PORT}`));

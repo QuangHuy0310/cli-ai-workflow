@@ -15,7 +15,7 @@
   <!-- Header Tối giản -->
   <header class="app-header">
     <div class="header-left">
-      <button id="drawerToggle" class="icon-button drawer-toggle" type="button" aria-expanded="false" aria-controls="sidebar" aria-label="Mở danh sách workflow">
+      <button id="drawerToggle" class="icon-button drawer-toggle" type="button" aria-expanded="false" aria-controls="sidebar" aria-label="Mở danh sách">
         <svg class="ui-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <line x1="3" y1="12" x2="21" y2="12"></line>
           <line x1="3" y1="6" x2="21" y2="6"></line>
@@ -49,11 +49,11 @@
   <!-- App Shell -->
   <div class="app-shell">
     <!-- Sidebar / Drawer -->
-    <aside id="sidebar" class="sidebar" aria-label="Lịch sử workflow">
+    <aside id="sidebar" class="sidebar" aria-label="Lịch sử hoạt động">
       <div class="sidebar-header">
         <div class="sidebar-title-group">
-          <h2 class="sidebar-title">Lịch sử workflow</h2>
-          <span id="runCountBadge" class="count-badge" aria-label="Tổng số workflow">0</span>
+          <h2 class="sidebar-title">Lịch sử hoạt động</h2>
+          <span id="runCountBadge" class="count-badge" aria-label="Số lượng">0</span>
         </div>
         <button id="drawerClose" class="icon-button drawer-close-btn" type="button" aria-label="Đóng danh sách">
           <svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -63,16 +63,39 @@
         </button>
       </div>
 
-      <button id="newRun" class="primary-button new-run-btn" type="button">
-        <svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <line x1="12" y1="5" x2="12" y2="19"></line>
-          <line x1="5" y1="12" x2="19" y2="12"></line>
-        </svg>
-        <span>Tạo workflow mới</span>
-      </button>
+      <!-- Action Buttons: Tạo workflow đơn & Tự động cải tiến -->
+      <div class="sidebar-actions-grid">
+        <button id="newRun" class="primary-button new-run-btn" type="button">
+          <svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          <span>Workflow mới</span>
+        </button>
+
+        <button id="openImprovementComposerBtn" class="secondary-button new-loop-btn" type="button">
+          <svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+          <span>Tự động cải tiến</span>
+        </button>
+      </div>
+
+      <!-- History Tabs Switcher -->
+      <div class="sidebar-tab-switcher" role="tablist" aria-label="Chuyển đổi danh sách lịch sử">
+        <button id="historyTabRuns" class="sidebar-tab-btn active" type="button" role="tab" aria-selected="true" aria-controls="runList">
+          Workflow
+        </button>
+        <button id="historyTabSessions" class="sidebar-tab-btn" type="button" role="tab" aria-selected="false" aria-controls="improvementSessionList">
+          Tự động cải tiến
+        </button>
+      </div>
 
       <div class="sidebar-list-container">
         <div id="runList" class="run-list" role="list"></div>
+        <div id="improvementSessionList" class="run-list hidden" role="list"></div>
       </div>
     </aside>
 
@@ -83,7 +106,9 @@
       <!-- Screen reader announcer -->
       <div id="screenAnnouncer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
-      <!-- VIEW 1: Composer (Mở trực tiếp form chức năng, không có hero/intro) -->
+      <!-- ====================================================================
+           VIEW 1: WORKFLOW COMPOSER
+           ==================================================================== -->
       <section id="composer" class="composer-view" aria-labelledby="composerTitle">
         <form id="runForm" class="setup-card" novalidate>
           <div class="card-header">
@@ -221,7 +246,6 @@
                 </div>
               </label>
             </div>
-            <!-- Đồng bộ select gốc để đảm bảo tương thích hoàn toàn -->
             <select id="initialMode" class="sr-only" tabindex="-1" aria-hidden="true">
               <option value="plan" selected>Plan only</option>
               <option value="execute">Plan & Execute</option>
@@ -234,13 +258,13 @@
               <span>Yêu cầu dự án</span>
               <span class="field-sub">Mô tả mục tiêu, yêu cầu kỹ thuật và tiêu chí nghiệm thu</span>
             </label>
-            <textarea id="message" rows="5" placeholder="Ví dụ: Thiết kế lại toàn bộ giao diện dark theme, tối ưu trải nghiệm mobile, kiểm soát focus keyboard và loại bỏ inline style..." required></textarea>
+            <textarea id="message" rows="5" placeholder="Ví dụ: Thiết kế lại toàn bộ giao diện dark theme, tối ưu trải nghiệm mobile, kiểm soát focus keyboard..." required></textarea>
           </div>
 
           <!-- Form Actions -->
           <div class="form-footer">
             <div class="footer-hint">
-              <span id="hint" class="caption-text">Mỗi agent lưu phiên làm việc (session) riêng biệt để tiếp tục trao đổi chính xác.</span>
+              <span id="hint" class="caption-text">Mỗi agent lưu phiên làm việc riêng biệt để tiếp tục trao đổi chính xác.</span>
             </div>
             <button id="submitRun" class="primary-button submit-btn" type="submit">
               <span class="btn-spinner" aria-hidden="true"></span>
@@ -250,7 +274,9 @@
         </form>
       </section>
 
-      <!-- VIEW 2: Detail (Theo dõi tiến trình, kết quả đầu ra & Chat) -->
+      <!-- ====================================================================
+           VIEW 2: WORKFLOW DETAIL
+           ==================================================================== -->
       <section id="detail" class="detail-view hidden" aria-labelledby="runTitle">
         <!-- Detail Header -->
         <div class="detail-header-card">
@@ -354,7 +380,7 @@
           </form>
         </section>
 
-        <!-- Activity Log Panel (Collapsible Disclosure / Thu gọn mặc định) -->
+        <!-- Activity Log Panel (Thu gọn mặc định) -->
         <section class="activity-accordion" aria-labelledby="activityHeading">
           <button id="toggleLogsBtn" class="activity-toggle-btn" type="button" aria-expanded="false" aria-controls="consoleWrap">
             <div class="activity-toggle-left">
@@ -379,6 +405,298 @@
               </button>
             </div>
             <pre id="console" class="activity-console" tabindex="0" role="region" aria-label="Nhật ký hoạt động từ server"></pre>
+          </div>
+        </section>
+      </section>
+
+      <!-- ====================================================================
+           VIEW 3: IMPROVEMENT SESSION COMPOSER (TỰ ĐỘNG CẢI TIẾN)
+           ==================================================================== -->
+      <section id="improvementComposer" class="composer-view hidden" aria-labelledby="impComposerTitle">
+        <form id="improvementForm" class="setup-card" novalidate>
+          <div class="card-header">
+            <div>
+              <span class="caption-tag">CONTINUOUS IMPROVEMENT LOOP</span>
+              <h2 id="impComposerTitle" class="card-title">Cấu hình phiên tự động cải tiến</h2>
+            </div>
+            <div class="security-badge">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+              </svg>
+              <span>Vòng lặp có giới hạn</span>
+            </div>
+          </div>
+
+          <div id="impComposerError" class="inline-banner banner-error hidden" role="alert"></div>
+
+          <!-- Workspace Selection -->
+          <div class="form-group">
+            <label for="impWorkspace" class="field-label">
+              <span>Thư mục Workspace</span>
+              <span class="field-sub">Dự án sẽ được khảo sát và tự động nâng cấp liên tục</span>
+            </label>
+            <div class="workspace-field-wrap">
+              <div class="workspace-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                </svg>
+              </div>
+              <input id="impWorkspace" class="workspace-input" type="text" value="C:\Projects\work-flow" title="Bấm để chọn thư mục" readonly required>
+              <button id="impSelectDirBtn" class="secondary-button select-dir-btn" type="button" aria-label="Chọn thư mục">
+                <svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                </svg>
+                <span>Chọn thư mục…</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Scope Selection (Checkbox Pills) -->
+          <div class="form-group">
+            <span class="field-label">
+              <span>Phạm vi cải tiến cho phép</span>
+              <span class="field-sub">Chọn các khía cạnh Analyzer được phép đề xuất</span>
+            </span>
+            <div class="scope-checkbox-grid">
+              <label class="scope-pill-label" for="scopeUi">
+                <input type="checkbox" id="scopeUi" name="impScope" value="ui" checked>
+                <span>Giao diện & Trải nghiệm (UI/UX)</span>
+              </label>
+              <label class="scope-pill-label" for="scopeFunc">
+                <input type="checkbox" id="scopeFunc" name="impScope" value="functionality" checked>
+                <span>Tính năng & Hành vi (Functionality)</span>
+              </label>
+              <label class="scope-pill-label" for="scopeWorkflow">
+                <input type="checkbox" id="scopeWorkflow" name="impScope" value="workflow" checked>
+                <span>Quy trình vận hành (Workflow)</span>
+              </label>
+              <label class="scope-pill-label" for="scopeQuality">
+                <input type="checkbox" id="scopeQuality" name="impScope" value="code_quality" checked>
+                <span>Chất lượng code & Kiểm thử (Code Quality)</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Max Cycles Selection -->
+          <div class="form-group">
+            <span class="field-label">
+              <span>Số vòng lặp tối đa (Max Cycles)</span>
+              <span class="field-sub">Giới hạn an toàn chống chạy vô hạn. Hệ thống sẽ tự dừng khi đạt mốc</span>
+            </span>
+            <div class="cycles-choice-grid">
+              <label class="cycles-choice-card" for="cycles3">
+                <input type="radio" id="cycles3" name="maxCyclesChoice" value="3">
+                <div>
+                  <strong>3 vòng</strong>
+                  <small>Cải tiến nhanh</small>
+                </div>
+              </label>
+              <label class="cycles-choice-card" for="cycles5">
+                <input type="radio" id="cycles5" name="maxCyclesChoice" value="5" checked>
+                <div>
+                  <strong>5 vòng</strong>
+                  <small>Khuyên dùng</small>
+                </div>
+              </label>
+              <label class="cycles-choice-card" for="cycles10">
+                <input type="radio" id="cycles10" name="maxCyclesChoice" value="10">
+                <div>
+                  <strong>10 vòng</strong>
+                  <small>Chuyên sâu</small>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <!-- Agent Assignment -->
+          <div class="form-group">
+            <span class="field-label">
+              <span>Phân công Agent cho phiên lặp</span>
+              <span class="field-sub">Analyzer & Planner sẽ khảo sát; Coder sửa file; Tester nghiệm thu</span>
+            </span>
+            <div class="agent-roles-grid">
+              <div class="role-card">
+                <div class="role-card-header">
+                  <div class="role-icon planner" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                      <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                      <polyline points="2 17 12 22 22 17"></polyline>
+                      <polyline points="2 12 12 17 22 12"></polyline>
+                    </svg>
+                  </div>
+                  <div>
+                    <label for="impPlanner" class="role-title">Analyzer / Planner</label>
+                    <span class="role-desc">Khảo sát & Lập kế hoạch</span>
+                  </div>
+                </div>
+                <div class="select-wrapper">
+                  <select id="impPlanner" required></select>
+                  <span class="select-arrow" aria-hidden="true"></span>
+                </div>
+              </div>
+
+              <div class="role-card">
+                <div class="role-card-header">
+                  <div class="role-icon coder" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                      <polyline points="16 18 22 12 16 6"></polyline>
+                      <polyline points="8 6 2 12 8 18"></polyline>
+                    </svg>
+                  </div>
+                  <div>
+                    <label for="impCoder" class="role-title">Coder</label>
+                    <span class="role-desc">Sửa file & kiểm tra</span>
+                  </div>
+                </div>
+                <div class="select-wrapper">
+                  <select id="impCoder" required></select>
+                  <span class="select-arrow" aria-hidden="true"></span>
+                </div>
+              </div>
+
+              <div class="role-card">
+                <div class="role-card-header">
+                  <div class="role-icon tester" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+                      <polyline points="22 4 12 14.01 9 11.01"></polyline>
+                    </svg>
+                  </div>
+                  <div>
+                    <label for="impTester" class="role-title">Tester</label>
+                    <span class="role-desc">Nghiệm thu độc lập</span>
+                  </div>
+                </div>
+                <div class="select-wrapper">
+                  <select id="impTester" required></select>
+                  <span class="select-arrow" aria-hidden="true"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="safety-rule-notice">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            </svg>
+            <div>
+              <strong>Quy tắc an toàn tự động:</strong>
+              <p>Mỗi vòng chỉ xử lý một cải tiến. Coder chỉ được sửa mã nguồn trong workspace, không chỉnh git, không đổi dependency. Tester báo FAIL sẽ được sửa lại 1 lần; nếu vẫn FAIL hệ thống dừng phiên an toàn.</p>
+            </div>
+          </div>
+
+          <!-- Actions -->
+          <div class="form-footer">
+            <span class="caption-text">Bạn có thể bấm Tạm dừng (Pause) hoặc Dừng phiên (Stop) bất kỳ lúc nào.</span>
+            <button id="startImprovementBtn" class="primary-button submit-btn" type="submit">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span class="btn-text">Bật tự động cải tiến</span>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <!-- ====================================================================
+           VIEW 4: IMPROVEMENT SESSION DETAIL & MONITORING
+           ==================================================================== -->
+      <section id="improvementDetail" class="detail-view hidden" aria-labelledby="impSessionTitle">
+        <!-- Session Header -->
+        <div class="detail-header-card">
+          <div class="detail-top-nav">
+            <button id="backToImpComposer" class="secondary-button back-btn" type="button" aria-label="Quay lại danh sách">
+              <svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="19" y1="12" x2="5" y2="12"></line>
+                <polyline points="12 19 5 12 12 5"></polyline>
+              </svg>
+              <span>Tạo phiên mới</span>
+            </button>
+
+            <div class="detail-actions">
+              <button id="impPauseBtn" class="secondary-button" type="button">
+                <svg class="ui-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <rect x="6" y="4" width="4" height="16"></rect>
+                  <rect x="14" y="4" width="4" height="16"></rect>
+                </svg>
+                <span>Tạm dừng</span>
+              </button>
+              <button id="impResumeBtn" class="primary-button hidden" type="button">
+                <svg class="ui-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                </svg>
+                <span>Tiếp tục</span>
+              </button>
+              <button id="impCancelBtn" class="danger-button" type="button">
+                <svg class="ui-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12"></rect>
+                </svg>
+                <span>Dừng phiên</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="detail-main-info">
+            <div class="title-with-status">
+              <span id="impStatusBadge" class="status-badge status-running">Đang xử lý</span>
+              <h2 id="impSessionTitle" class="detail-title">Phiên tự động cải tiến</h2>
+              <span id="impCycleProgressBadge" class="count-badge">Vòng 1 / 5</span>
+            </div>
+            <p id="impSessionMeta" class="detail-meta">Workspace · Thời gian khởi tạo</p>
+            <div id="impStopReasonAlert" class="inline-banner banner-warning hidden" role="note"></div>
+          </div>
+        </div>
+
+        <!-- Current Cycle Card -->
+        <section id="impActiveCycleSection" class="active-cycle-panel" aria-labelledby="activeCycleTitle">
+          <div class="panel-header">
+            <div>
+              <span class="caption-tag">VÒNG LẶP ĐANG DIỄN RA</span>
+              <h3 id="activeCycleTitle" class="panel-title">Đang khảo sát workspace…</h3>
+            </div>
+            <span id="activeCyclePhaseBadge" class="status-badge status-queued">Khảo sát</span>
+          </div>
+
+          <div id="impActiveCycleBody" class="active-cycle-body">
+            <!-- Dynamic Active Cycle Stepper & Content -->
+          </div>
+        </section>
+
+        <!-- Completed Cycles History Accordion -->
+        <section class="completed-cycles-panel" aria-labelledby="historyHeading">
+          <div class="panel-header compact">
+            <div>
+              <span class="caption-tag">LỊCH SỬ CÁC VÒNG ĐÃ CHẠY</span>
+              <h3 id="historyHeading" class="panel-title">Các cải tiến đã thực hiện</h3>
+            </div>
+            <span id="completedCyclesCountBadge" class="count-badge">0 hoàn thành</span>
+          </div>
+          <div id="impPastCyclesContainer" class="past-cycles-list"></div>
+        </section>
+
+        <!-- Activity Log Accordion for Improvement Session -->
+        <section class="activity-accordion" aria-labelledby="impLogHeading">
+          <button id="toggleImpLogsBtn" class="activity-toggle-btn" type="button" aria-expanded="false" aria-controls="impConsoleWrap">
+            <div class="activity-toggle-left">
+              <svg class="chevron-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="9 18 15 12 9 6"></polyline>
+              </svg>
+              <span id="impLogHeading" class="activity-toggle-title">Nhật ký sự kiện phiên (Live Event Log)</span>
+            </div>
+            <div class="activity-toggle-right">
+              <span id="impLogCountBadge" class="log-count-badge">0 dòng</span>
+            </div>
+          </button>
+
+          <div id="impConsoleWrap" class="console-wrap is-collapsed">
+            <div class="console-toolbar">
+              <button id="clearImpLogs" class="secondary-button clear-logs-btn" type="button" aria-label="Xóa nội dung console">
+                <svg class="ui-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                </svg>
+                <span>Xóa màn hình</span>
+              </button>
+            </div>
+            <pre id="impConsole" class="activity-console" tabindex="0" role="region" aria-label="Nhật ký hoạt động của phiên"></pre>
           </div>
         </section>
       </section>
