@@ -13,8 +13,15 @@ const SESSIONS_FILE = path.join(DATA, 'improvement-sessions.json');
 const config = JSON.parse(fs.readFileSync(fs.existsSync(path.join(ROOT, 'config.json')) ? path.join(ROOT, 'config.json') : path.join(ROOT, 'config.example.json'), 'utf8'));
 fs.mkdirSync(DATA, { recursive: true });
 
-let runs = loadJson(RUNS_FILE, [], { validate: Array.isArray });
-let improvementSessions = loadJson(SESSIONS_FILE, [], { validate: Array.isArray });
+function loadJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
+
+let runs = loadJson(RUNS_FILE, []);
+let improvementSessions = (() => {
+  if (process.env.TEST_SESSIONS) {
+    try { return JSON.parse(process.env.TEST_SESSIONS); } catch {}
+  }
+  return loadJson(SESSIONS_FILE, []);
+})();
 
 // Recover dangling running improvement sessions on server start: pause them cleanly
 let modifiedSessions = false;
@@ -666,6 +673,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && impSessionPause) {
       const session = improvementSessions.find(s => s.id === impSessionPause[1]);
       if (!session) return sendJson(res, 404, { error: 'Session not found' });
+      if (session.status !== 'running') {
+        return sendJson(res, 409, { error: 'Session is not running' });
+      }
       session.status = 'paused';
       session.stopReason = 'Người dùng tạm dừng phiên.';
       processes.get(session.id)?.kill();
@@ -696,6 +706,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && impSessionCancel) {
       const session = improvementSessions.find(s => s.id === impSessionCancel[1]);
       if (!session) return sendJson(res, 404, { error: 'Session not found' });
+      if (session.status !== 'running' && session.status !== 'paused') {
+        return sendJson(res, 409, { error: 'Session cannot be cancelled from current status' });
+      }
       session.status = 'cancelled';
       session.stopReason = 'Người dùng đã dừng phiên.';
       session.stoppedAt = new Date().toISOString();

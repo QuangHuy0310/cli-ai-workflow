@@ -89,9 +89,55 @@ test('Server endpoints and UI integration', async () => {
     req.end();
   });
 
+  const terminalStates = ['completed', 'failed', 'blocked', 'cancelled'];
+  const seededSessions = terminalStates.map((status, index) => ({
+    id: `seeded-${status}-${index}`,
+    workspace: process.cwd(),
+    status,
+    phase: 'testing',
+    scope: ['code_quality'],
+    maxCycles: 3,
+    completedCycles: status === 'completed' ? 3 : 1,
+    maxRetriesPerCycle: 1,
+    emptyAnalysisCount: 0,
+    createdAt: '2026-11-20T10:00:00.000Z',
+    updatedAt: '2026-11-20T10:05:00.000Z',
+    stoppedAt: '2026-11-20T10:05:00.000Z',
+    stopReason: `Stop reason for ${status}`,
+    currentCycleId: `cycle-${status}-1`,
+    cycles: [
+      {
+        id: `cycle-${status}-1`,
+        cycleNumber: 1,
+        status: status === 'completed' ? 'completed' : 'failed',
+        improvement: { title: `Improvement ${status}`, problem: 'Test problem' },
+        plan: 'Test plan',
+        steps: [],
+        retryCount: 0,
+        testResult: null,
+        startedAt: '2026-11-20T10:00:00.000Z',
+        finishedAt: '2026-11-20T10:05:00.000Z',
+        error: null
+      }
+    ],
+    settings: {
+      agents: {
+        analyzer: 'antigravity',
+        planner: 'antigravity',
+        coder: 'codex',
+        tester: 'codex'
+      }
+    },
+    events: [
+      { at: '2026-11-20T10:00:00.000Z', type: 'cycle.started' },
+      { at: '2026-11-20T10:05:00.000Z', type: `session.${status}` }
+    ],
+    error: null
+  }));
+
   const child = spawn('node', ['server.js'], {
     cwd: process.cwd(),
-    env: { ...process.env, PORT: String(TEST_PORT) },
+    env: { ...process.env, PORT: String(TEST_PORT), TEST_SESSIONS: JSON.stringify(seededSessions) },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true
   });
@@ -152,7 +198,39 @@ test('Server endpoints and UI integration', async () => {
     const invalidPost = await post('/api/improvement-sessions', { workspace: 'invalid_dir_12345' });
     assert.equal(invalidPost.status, 400);
 
-    // 6. Test session creation with valid workspace
+    // 6. Test terminal-state sessions reject invalid transitions
+    for (const seeded of seededSessions) {
+      const beforeRes = await get(`/api/improvement-sessions/${seeded.id}`);
+      assert.equal(beforeRes.status, 200);
+      const snapshotBefore = JSON.parse(beforeRes.body);
+
+      // Verify pause on terminal state returns 409
+      const pauseRes = await post(`/api/improvement-sessions/${seeded.id}/pause`);
+      assert.equal(pauseRes.status, 409);
+
+      // Verify rejected pause followed by resume also returns 409
+      const resumeRes = await post(`/api/improvement-sessions/${seeded.id}/resume`);
+      assert.equal(resumeRes.status, 409);
+
+      // Verify cancel on terminal state returns 409
+      const cancelRes = await post(`/api/improvement-sessions/${seeded.id}/cancel`);
+      assert.equal(cancelRes.status, 409);
+
+      // Verify session snapshot before and after rejection confirms no mutation or new activity
+      const afterRes = await get(`/api/improvement-sessions/${seeded.id}`);
+      assert.equal(afterRes.status, 200);
+      const snapshotAfter = JSON.parse(afterRes.body);
+
+      assert.equal(snapshotAfter.status, snapshotBefore.status);
+      assert.equal(snapshotAfter.updatedAt, snapshotBefore.updatedAt);
+      assert.equal(snapshotAfter.stoppedAt, snapshotBefore.stoppedAt);
+      assert.equal(snapshotAfter.stopReason, snapshotBefore.stopReason);
+      assert.deepEqual(snapshotAfter.events, snapshotBefore.events);
+      assert.deepEqual(snapshotAfter.cycles, snapshotBefore.cycles);
+      assert.deepEqual(snapshotAfter, snapshotBefore);
+    }
+
+    // 7. Test valid lifecycle transitions: running -> paused -> running -> cancelled
     const validPost = await post('/api/improvement-sessions', {
       workspace: process.cwd(),
       maxCycles: 3,
@@ -164,40 +242,79 @@ test('Server endpoints and UI integration', async () => {
       }
     });
 
-    // Should create successfully (201) or report conflict if another session is running (409)
-    assert.ok([201, 409].includes(validPost.status));
+    assert.equal(validPost.status, 201);
+    const created = JSON.parse(validPost.body);
+    assert.ok(created.id);
+    assert.equal(created.status, 'running');
+    assert.equal(created.maxCycles, 3);
 
-    if (validPost.status === 201) {
-      const created = JSON.parse(validPost.body);
-      assert.ok(created.id);
-      assert.equal(created.status, 'running');
-      assert.equal(created.maxCycles, 3);
+    // Verify duplicate session on same workspace rejected (409)
+    const duplicatePost = await post('/api/improvement-sessions', {
+      workspace: process.cwd(),
+      agents: { planner: 'antigravity', coder: 'codex', tester: 'codex' }
+    });
+    assert.equal(duplicatePost.status, 409);
 
-      // Verify duplicate session on same workspace rejected (409)
-      const duplicatePost = await post('/api/improvement-sessions', {
-        workspace: process.cwd(),
-        agents: { planner: 'antigravity', coder: 'codex', tester: 'codex' }
-      });
-      assert.equal(duplicatePost.status, 409);
+    // Verify Pause (running -> paused)
+    const pauseRes = await post(`/api/improvement-sessions/${created.id}/pause`);
+    assert.equal(pauseRes.status, 200);
+    const paused = JSON.parse(pauseRes.body);
+    assert.equal(paused.status, 'paused');
 
-      // Verify Pause
-      const pauseRes = await post(`/api/improvement-sessions/${created.id}/pause`);
-      assert.equal(pauseRes.status, 200);
-      const paused = JSON.parse(pauseRes.body);
-      assert.equal(paused.status, 'paused');
+    // Verify Resume (paused -> running)
+    const resumeRes = await post(`/api/improvement-sessions/${created.id}/resume`);
+    assert.equal(resumeRes.status, 200);
+    const resumed = JSON.parse(resumeRes.body);
+    assert.equal(resumed.status, 'running');
 
-      // Verify Resume
-      const resumeRes = await post(`/api/improvement-sessions/${created.id}/resume`);
-      assert.equal(resumeRes.status, 200);
-      const resumed = JSON.parse(resumeRes.body);
-      assert.equal(resumed.status, 'running');
+    // Verify Cancel (running -> cancelled)
+    const cancelRes = await post(`/api/improvement-sessions/${created.id}/cancel`);
+    assert.equal(cancelRes.status, 200);
+    const cancelled = JSON.parse(cancelRes.body);
+    assert.equal(cancelled.status, 'cancelled');
 
-      // Verify Cancel
-      const cancelRes = await post(`/api/improvement-sessions/${created.id}/cancel`);
-      assert.equal(cancelRes.status, 200);
-      const cancelled = JSON.parse(cancelRes.body);
-      assert.equal(cancelled.status, 'cancelled');
-    }
+    // Verify pause and cancel rejected on newly cancelled session (409)
+    const pauseOnCancelledRes = await post(`/api/improvement-sessions/${created.id}/pause`);
+    assert.equal(pauseOnCancelledRes.status, 409);
+    const cancelOnCancelledRes = await post(`/api/improvement-sessions/${created.id}/cancel`);
+    assert.equal(cancelOnCancelledRes.status, 409);
+
+    // 8. Test cancellation directly from paused: running -> paused -> cancelled
+    const validPost2 = await post('/api/improvement-sessions', {
+      workspace: process.cwd(),
+      maxCycles: 2,
+      scope: ['code_quality'],
+      agents: {
+        planner: 'antigravity',
+        coder: 'codex',
+        tester: 'codex'
+      }
+    });
+    assert.equal(validPost2.status, 201);
+    const created2 = JSON.parse(validPost2.body);
+    assert.equal(created2.status, 'running');
+
+    // Pause the running session (running -> paused)
+    const pauseRes2 = await post(`/api/improvement-sessions/${created2.id}/pause`);
+    assert.equal(pauseRes2.status, 200);
+    const paused2 = JSON.parse(pauseRes2.body);
+    assert.equal(paused2.status, 'paused');
+
+    // Verify pause rejected when already paused (409)
+    const pauseOnPausedRes = await post(`/api/improvement-sessions/${created2.id}/pause`);
+    assert.equal(pauseOnPausedRes.status, 409);
+
+    // Cancel directly from paused (paused -> cancelled)
+    const cancelDirectFromPausedRes = await post(`/api/improvement-sessions/${created2.id}/cancel`);
+    assert.equal(cancelDirectFromPausedRes.status, 200);
+    const cancelled2 = JSON.parse(cancelDirectFromPausedRes.body);
+    assert.equal(cancelled2.status, 'cancelled');
+    assert.equal(cancelled2.stopReason, 'Người dùng đã dừng phiên.');
+    assert.ok(cancelled2.stoppedAt);
+
+    // Verify cancel rejected when already cancelled (409)
+    const cancelOnCancelledRes2 = await post(`/api/improvement-sessions/${created2.id}/cancel`);
+    assert.equal(cancelOnCancelledRes2.status, 409);
 
   } finally {
     if (child) {
