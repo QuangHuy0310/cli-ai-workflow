@@ -13,6 +13,12 @@ test('Status mappings: workflows and improvement sessions', () => {
   assert.equal(app.STATUS_LABELS.failed.label, 'Thất bại');
   assert.equal(app.STATUS_LABELS.cancelled.label, 'Đã dừng');
 
+  // Step status
+  assert.equal(app.STEP_STATUS_LABELS.queued.label, 'Chờ bước trước');
+  assert.equal(app.STEP_STATUS_LABELS.running.label, 'Đang xử lý…');
+  assert.equal(app.STEP_STATUS_LABELS.completed.label, 'Đã hoàn thành');
+  assert.equal(app.STEP_STATUS_LABELS.failed.label, 'Thất bại');
+
   // Improvement session status
   assert.equal(app.SESSION_STATUS_LABELS.running.label, 'Đang xử lý');
   assert.equal(app.SESSION_STATUS_LABELS.paused.label, 'Tạm dừng');
@@ -26,14 +32,26 @@ test('Status mappings: workflows and improvement sessions', () => {
   assert.equal(app.CYCLE_PHASE_LABELS.planning.label, 'Lập kế hoạch');
   assert.equal(app.CYCLE_PHASE_LABELS.coding.label, 'Sửa mã nguồn');
   assert.equal(app.CYCLE_PHASE_LABELS.testing.label, 'Nghiệm thu');
+
+  // Role labels
+  assert.equal(app.ROLE_LABELS.planner.action, 'Lập kế hoạch');
+  assert.equal(app.ROLE_LABELS.coder.action, 'Thực thi mã nguồn');
+  assert.equal(app.ROLE_LABELS.tester.action, 'Nghiệm thu độc lập');
+  assert.equal(app.ROLE_LABELS.analyzer.action, 'Khảo sát workspace');
 });
 
 test('Natural approval detection and sanitization', () => {
   assert.equal(app.isNaturalApproval('triển khai'), true);
   assert.equal(app.isNaturalApproval('thực thi'), true);
+  assert.equal(app.isNaturalApproval('Thực thi'), true);
+  assert.equal(app.isNaturalApproval('Triển khai'), true);
+  assert.equal(app.isNaturalApproval('hãy triển khai'), true);
+  assert.equal(app.isNaturalApproval('thực thi ngay'), true);
+  assert.equal(app.isNaturalApproval('triển khai kế hoạch'), true);
   assert.equal(app.isNaturalApproval('hãy bắt đầu làm'), true);
   assert.equal(app.isNaturalApproval('tiến hành đi'), true);
   assert.equal(app.isNaturalApproval('execute'), true);
+  assert.equal(app.isNaturalApproval('implement'), true);
   assert.equal(app.isNaturalApproval('giải thích thêm'), false);
 
   const escaped = app.escapeHtml('<script>alert("xss")</script>&');
@@ -187,3 +205,31 @@ test('Server endpoints and UI integration', async () => {
     }
   }
 });
+
+test('Automated scan of tracked text files confirms valid UTF-8 and no corruption markers', () => {
+  const fs = require('node:fs');
+  const { execSync } = require('node:child_process');
+  const textDecoder = new TextDecoder('utf-8', { fatal: true });
+
+  const files = execSync('git ls-files', { encoding: 'utf8' }).trim().split(/\r?\n/).filter(Boolean);
+  assert.ok(files.length > 0, 'Tracked files must exist');
+
+  const corruptionMarkers = ['\uFFFD', '\u001A', '\uFFFD\uFFFD\uFFFD', '\uFFFD\uFFFD', '\uFFFD?'];
+
+  for (const file of files) {
+    const buf = fs.readFileSync(file);
+    assert.doesNotThrow(() => {
+      textDecoder.decode(buf);
+    }, `File ${file} contains invalid UTF-8 byte sequences`);
+
+    const text = buf.toString('utf8');
+    for (const marker of corruptionMarkers) {
+      assert.equal(
+        text.includes(marker),
+        false,
+        `File ${file} contains corruption marker ${JSON.stringify(marker)}`
+      );
+    }
+  }
+});
+

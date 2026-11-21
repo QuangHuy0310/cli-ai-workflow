@@ -79,10 +79,13 @@ test('JSON extraction handles markdown-wrapped and raw JSON', () => {
 
 test('Tester verdict evaluator correctly detects PASS and FAIL', () => {
   const evalVerdict = (output) => {
-    return /VERDICT:\s*PASS/i.test(output) && !/VERDICT:\s*FAIL/i.test(output);
+    const verdicts = [...output.matchAll(/^\s*(?:[-*>]\s*)?(?:\*\*)?VERDICT:\s*(PASS|FAIL)\b[^\r\n]*(?:\*\*)?\s*$/gim)];
+    return verdicts.length ? verdicts[verdicts.length - 1][1].toUpperCase() : null;
   };
 
-  assert.equal(evalVerdict('Inspection completed.\nAll tests passed.\nVERDICT: PASS'), true);
-  assert.equal(evalVerdict('Inspection completed.\nCheck failed on line 12.\nVERDICT: FAIL - Syntax error'), false);
-  assert.equal(evalVerdict('No verdict included in response'), false);
+  assert.equal(evalVerdict('Inspection completed.\nAll tests passed.\nVERDICT: PASS'), 'PASS');
+  assert.equal(evalVerdict('Inspection completed.\nCheck failed on line 12.\nVERDICT: FAIL - Syntax error'), 'FAIL');
+  assert.equal(evalVerdict('Earlier result:\nVERDICT: FAIL\nFixed and retested.\nVERDICT: PASS'), 'PASS');
+  assert.equal(evalVerdict('Earlier result:\nVERDICT: PASS\nRegression found.\n**VERDICT: FAIL - Regression**'), 'FAIL');
+  assert.equal(evalVerdict('No verdict included in response'), null);
 });

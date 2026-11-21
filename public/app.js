@@ -105,8 +105,8 @@ function formatDateVi(isoString) {
 
 // Natural Approval Detection
 function isNaturalApproval(text) {
-  const normalized = (text || '').trim();
-  return /^(hãy\s+)?(thực\s*thi|triển\s*khai|bắt\s*đầu\s*làm|tiến\s*hành|execute|implement)(\s+(đi|ngay|kế\s*hoạch))?[.!]?$/i.test(normalized);
+  const normalized = (text || '').trim().toLowerCase();
+  return /^(hãy\s+)?(thực\s*thi|triển\s*khai|bắt\s*đầu(\s*làm)?|tiến\s*hành|execute|implement)(\s+(đi|ngay|kế\s*hoạch))?[.!]?$/i.test(normalized);
 }
 
 // ==========================================================================

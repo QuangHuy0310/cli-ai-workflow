@@ -3,19 +3,18 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { randomUUID } = require('crypto');
+const { loadJson, saveJsonAtomic } = require('./persistence');
 
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
-const DATA = path.join(ROOT, '.data');
+const DATA = process.env.DATA_DIR || path.join(ROOT, '.data');
 const RUNS_FILE = path.join(DATA, 'runs.json');
 const SESSIONS_FILE = path.join(DATA, 'improvement-sessions.json');
 const config = JSON.parse(fs.readFileSync(fs.existsSync(path.join(ROOT, 'config.json')) ? path.join(ROOT, 'config.json') : path.join(ROOT, 'config.example.json'), 'utf8'));
 fs.mkdirSync(DATA, { recursive: true });
 
-function loadJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
-
-let runs = loadJson(RUNS_FILE, []);
-let improvementSessions = loadJson(SESSIONS_FILE, []);
+let runs = loadJson(RUNS_FILE, [], { validate: Array.isArray });
+let improvementSessions = loadJson(SESSIONS_FILE, [], { validate: Array.isArray });
 
 // Recover dangling running improvement sessions on server start: pause them cleanly
 let modifiedSessions = false;
@@ -32,8 +31,8 @@ const clients = new Map();
 const sessionClients = new Map();
 const processes = new Map();
 
-function saveRuns() { try { fs.writeFileSync(RUNS_FILE, JSON.stringify(runs.slice(0, 100), null, 2)); } catch {} }
-function saveSessions() { try { fs.writeFileSync(SESSIONS_FILE, JSON.stringify(improvementSessions.slice(0, 50), null, 2)); } catch {} }
+function saveRuns() { saveJsonAtomic(RUNS_FILE, runs.slice(0, 100)); }
+function saveSessions() { saveJsonAtomic(SESSIONS_FILE, improvementSessions.slice(0, 50)); }
 
 if (modifiedSessions) saveSessions();
 
@@ -134,7 +133,7 @@ function rolePrompt(run, role) {
 }
 
 function extractCodexText(line) { try { const e = JSON.parse(line); if (e.type === 'item.completed' && e.item?.type === 'agent_message') return e.item.text || ''; } catch {} return ''; }
-function extractAgyText(line) { try { const e = JSON.parse(line); if (e.event === 'step_update') return e.step_update?.text_delta || ''; if (e.event === 'result') return e.result?.response || e.result?.error || ''; } catch {} return ''; }
+function extractAgyText(line) { try { const e = JSON.parse(line); if (e.event === 'result') return e.result?.response || e.result?.error || ''; if (e.event === 'step_update') return e.step_update?.text_delta?.trim() ? e.step_update.text_delta : ''; } catch {} return ''; }
 
 function buildInvocation(adapter, step, prompt, workspace, sandbox) {
   if (step.sessionId && adapter.eventFormat === 'codex-jsonl') return { args: ['exec', 'resume', '--json', '--skip-git-repo-check', '-c', `sandbox_mode="${sandbox}"`, step.sessionId, '-'], stdin: prompt };
@@ -158,13 +157,17 @@ function runAgent(context, step, promptOverride = null, sandboxOverride = null, 
     const child = spawn(adapter.command, invocation.args, { cwd: context.workspace, shell: false, windowsHide: true, env: process.env });
     processes.set(context.id, child);
     let output = '', buffer = '', sawTurnCompleted = false, completionTimer = null;
+    let agyResultResponse = '';
     const consume = chunk => {
       output += chunk.toString(); buffer += chunk.toString(); const lines = buffer.split(/\r?\n/); buffer = lines.pop();
       for (const line of lines) if (line.trim()) {
         try {
           const event = JSON.parse(line);
           if (adapter.eventFormat === 'codex-jsonl' && event.type === 'thread.started') step.sessionId = event.thread_id;
-          if (adapter.eventFormat === 'agy-jsonl') step.sessionId = event.conversation_id || event.init?.conversation_id || event.result?.conversation_id || step.sessionId;
+          if (adapter.eventFormat === 'agy-jsonl') {
+            step.sessionId = event.conversation_id || event.init?.conversation_id || event.result?.conversation_id || step.sessionId;
+            if (event.event === 'result') agyResultResponse = event.result?.response || event.result?.error || '';
+          }
           if (adapter.eventFormat === 'codex-jsonl' && event.type === 'turn.completed' && !sawTurnCompleted) { sawTurnCompleted = true; completionTimer = setTimeout(() => { if (processes.get(context.id) === child) child.kill(); }, 300); }
         } catch {}
         const display = adapter.eventFormat === 'codex-jsonl' ? extractCodexText(line) : adapter.eventFormat === 'agy-jsonl' ? extractAgyText(line) : line;
@@ -184,7 +187,9 @@ function runAgent(context, step, promptOverride = null, sandboxOverride = null, 
       step.exitCode = code; step.finishedAt = new Date().toISOString();
       const extractor = adapter.eventFormat === 'agy-jsonl' ? extractAgyText : extractCodexText;
       const messages = step.logs.map(extractor).filter(Boolean);
-      step.output = ['codex-jsonl', 'agy-jsonl'].includes(adapter.eventFormat) ? (messages.at(-1) || output.trim()) : output.trim();
+      step.output = adapter.eventFormat === 'agy-jsonl'
+        ? (agyResultResponse || messages.at(-1) || output.trim())
+        : (['codex-jsonl'].includes(adapter.eventFormat) ? (messages.at(-1) || output.trim()) : output.trim());
       if (context.status === 'cancelled' || context.status === 'paused') return resolve(step.output);
       if (code === 0 || sawTurnCompleted) { step.status = 'completed'; emitter(context, 'step.completed', { stepId: step.id, output: step.output, sessionId: step.sessionId }); resolve(step.output); }
       else { step.status = 'failed'; emitter(context, 'step.failed', { stepId: step.id, exitCode: code }); reject(new Error(`${step.agent} exited with code ${code}`)); }
@@ -250,6 +255,13 @@ function extractJsonBlock(text) {
     try { return JSON.parse(trimmed); } catch {}
   }
   return null;
+}
+
+function extractFinalVerdict(text) {
+  if (!text) return null;
+  const verdicts = [...text.matchAll(/^\s*(?:[-*>]\s*)?(?:\*\*)?VERDICT:\s*(PASS|FAIL)\b[^\r\n]*(?:\*\*)?\s*$/gim)];
+  if (!verdicts.length) return null;
+  return verdicts[verdicts.length - 1][1].toUpperCase();
 }
 
 function analyzerPrompt(session) {
@@ -394,12 +406,12 @@ Do NOT install or change dependencies or git state.`;
     cycle.plan = plannerOutput;
     emitSession(session, 'cycle.plan_completed', { cycleId: cycle.id, plan: plannerOutput });
 
-    // 3. CODER & TESTER (With Retry loop up to maxRetriesPerCycle)
+    // 3. CODER & TESTER (repeat until Tester passes or the user pauses/stops)
     let isPass = false;
     let attempt = 0;
     let testerOutput = '';
 
-    while (attempt <= (session.maxRetriesPerCycle || 1)) {
+    while (!isPass) {
       if (session.status !== 'running') return;
       cycle.status = 'coding';
       session.phase = 'coding';
@@ -467,16 +479,21 @@ Do NOT modify source files.`;
       testerOutput = await runAgent(session, testerStep, testerPrompt, 'read-only', emitSession);
       if (session.status !== 'running') return;
 
-      isPass = /VERDICT:\s*PASS/i.test(testerOutput) && !/VERDICT:\s*FAIL/i.test(testerOutput);
+      // A Tester may mention an earlier FAIL before concluding PASS. Only the
+      // final explicit verdict line is authoritative.
+      isPass = extractFinalVerdict(testerOutput) === 'PASS';
       if (isPass) {
         break;
       }
 
       attempt++;
       cycle.retryCount = attempt;
-      if (attempt <= (session.maxRetriesPerCycle || 1)) {
-        emitSession(session, 'cycle.retrying', { cycleId: cycle.id, attempt });
-      }
+      emitSession(session, 'cycle.retrying', {
+        cycleId: cycle.id,
+        attempt,
+        verdict: extractFinalVerdict(testerOutput),
+        feedback: testerOutput.slice(-1500)
+      });
     }
 
     if (isPass) {
@@ -494,15 +511,6 @@ Do NOT modify source files.`;
       } else {
         setImmediate(() => runImprovementCycle(session));
       }
-    } else {
-      cycle.testResult = { pass: false, evidence: testerOutput.slice(0, 1500) };
-      cycle.status = 'failed';
-      cycle.finishedAt = new Date().toISOString();
-      session.status = 'failed';
-      session.stopReason = 'Tester báo FAIL sau khi đã thử sửa lại.';
-      session.stoppedAt = new Date().toISOString();
-      emitSession(session, 'cycle.failed', { cycleId: cycle.id, cycle });
-      emitSession(session, 'session.failed', { error: session.stopReason });
     }
   } catch (err) {
     if (session.status !== 'cancelled' && session.status !== 'paused') {
@@ -608,7 +616,6 @@ const server = http.createServer(async (req, res) => {
         scope,
         maxCycles,
         completedCycles: 0,
-        maxRetriesPerCycle: 1,
         emptyAnalysisCount: 0,
         createdAt: now,
         updatedAt: now,
