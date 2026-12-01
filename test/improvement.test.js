@@ -88,6 +88,24 @@ function createStubAgentRunner({ analyzerOutput, plannerOutput, coderHandler, te
   return { runner, invocations, counts };
 }
 
+test('Improvement cycle sends failed verification back to Coder and completes on PASS', async () => {
+  const session = createTestSession();
+  const { runner, invocations } = createStubAgentRunner({
+    testerHandler: ({ invocationCount }) => invocationCount === 1
+      ? 'VERDICT: FAIL - Missing validation'
+      : 'VERDICT: PASS'
+  });
+
+  await runImprovementCycle(session, runner);
+
+  assert.deepEqual(invocations.map(({ role }) => role), [
+    'analyzer', 'planner', 'coder', 'tester', 'coder_retry', 'tester_retry'
+  ]);
+  assert.match(invocations[4].prompt, /Missing validation/);
+  assert.equal(session.cycles[0].retryCount, 1);
+  assert.equal(session.status, 'completed');
+});
+
 test('Continuous Improvement status mappings are defined and complete', () => {
   assert.ok(app.SESSION_STATUS_LABELS.running);
   assert.ok(app.SESSION_STATUS_LABELS.paused);

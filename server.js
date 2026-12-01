@@ -432,6 +432,7 @@ Do NOT install or change dependencies or git state.`;
 
     while (true) {
       if (session.status !== 'running') return;
+      const isRetry = cycle.retryCount > 0;
       cycle.status = 'coding';
       session.phase = 'coding';
       emitSession(session, 'cycle.phase_changed', {
