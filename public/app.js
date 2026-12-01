@@ -977,6 +977,11 @@ function applyImprovementEvent(e) {
 
   const activeCycle = session.cycles.find(c => c.id === e.cycleId) || session.cycles[session.cycles.length - 1];
   if (activeCycle) {
+    if (e.type === 'cycle.phase_changed') {
+      activeCycle.status = e.phase;
+      session.phase = e.phase;
+      if (Number.isInteger(e.attempt)) activeCycle.retryCount = e.attempt;
+    }
     if (e.type === 'cycle.analysis_completed') activeCycle.improvement = e.improvement;
     if (e.type === 'cycle.plan_completed') activeCycle.plan = e.plan;
     if (e.type === 'cycle.completed') {

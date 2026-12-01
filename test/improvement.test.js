@@ -175,3 +175,16 @@ test('Tester verdict evaluator correctly detects PASS and FAIL', () => {
   assert.equal(evalVerdict('Earlier result:\nVERDICT: PASS\nRegression found.\n**VERDICT: FAIL - Regression**'), 'FAIL');
   assert.equal(evalVerdict('No verdict included in response'), null);
 });
+
+test('Improvement workflow publishes every live phase transition', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const serverSource = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const appSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+
+  for (const phase of ['planning', 'coding', 'testing']) {
+    assert.match(serverSource, new RegExp(`cycle\\.phase_changed[\\s\\S]{0,160}phase: '${phase}'`));
+  }
+  assert.match(appSource, /e\.type === 'cycle\.phase_changed'/);
+  assert.match(appSource, /activeCycle\.status = e\.phase/);
+});

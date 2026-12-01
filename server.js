@@ -400,6 +400,7 @@ async function runImprovementCycle(session, customAgentRunner = null) {
     if (session.status !== 'running') return;
     cycle.status = 'planning';
     session.phase = 'planning';
+    emitSession(session, 'cycle.phase_changed', { cycleId: cycle.id, phase: 'planning' });
     const plannerAgent = session.settings.agents.planner;
     const plannerStep = { id: randomUUID(), role: 'planner', agent: plannerAgent, status: 'queued', output: '', logs: [] };
     cycle.steps.push(plannerStep);
@@ -431,8 +432,13 @@ Do NOT install or change dependencies or git state.`;
 
     while (true) {
       if (session.status !== 'running') return;
-
-      const isRetry = cycle.retryCount > 0;
+      cycle.status = 'coding';
+      session.phase = 'coding';
+      emitSession(session, 'cycle.phase_changed', {
+        cycleId: cycle.id,
+        phase: 'coding',
+        attempt
+      });
       const coderAgent = session.settings.agents.coder;
       const coderStep = {
         id: randomUUID(),
@@ -481,6 +487,11 @@ Fix the reported defects to satisfy the acceptance criteria. Do not expand scope
       // 4. TESTER
       cycle.status = 'testing';
       session.phase = 'testing';
+      emitSession(session, 'cycle.phase_changed', {
+        cycleId: cycle.id,
+        phase: 'testing',
+        attempt
+      });
       const testerAgent = session.settings.agents.tester;
       const testerStep = {
         id: randomUUID(),
