@@ -185,6 +185,9 @@ test('Improvement workflow publishes every live phase transition', () => {
   for (const phase of ['planning', 'coding', 'testing']) {
     assert.match(serverSource, new RegExp(`cycle\\.phase_changed[\\s\\S]{0,160}phase: '${phase}'`));
   }
+  for (const phase of ['coding', 'testing']) {
+    assert.match(serverSource, new RegExp(`phase: '${phase}',\\s*attempt: cycle\\.retryCount`));
+  }
   assert.match(appSource, /e\.type === 'cycle\.phase_changed'/);
   assert.match(appSource, /activeCycle\.status = e\.phase/);
 });

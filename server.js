@@ -437,7 +437,7 @@ Do NOT install or change dependencies or git state.`;
       emitSession(session, 'cycle.phase_changed', {
         cycleId: cycle.id,
         phase: 'coding',
-        attempt
+        attempt: cycle.retryCount
       });
       const coderAgent = session.settings.agents.coder;
       const coderStep = {
@@ -490,7 +490,7 @@ Fix the reported defects to satisfy the acceptance criteria. Do not expand scope
       emitSession(session, 'cycle.phase_changed', {
         cycleId: cycle.id,
         phase: 'testing',
-        attempt
+        attempt: cycle.retryCount
       });
       const testerAgent = session.settings.agents.tester;
       const testerStep = {
