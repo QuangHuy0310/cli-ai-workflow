@@ -1,6 +1,92 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
 const app = require('../public/app.js');
+const {
+  runImprovementCycle,
+  DEFAULT_MAX_RETRIES_PER_CYCLE,
+  extractFinalVerdict
+} = require('../server.js');
+
+function createTestSession(overrides = {}) {
+  const now = new Date().toISOString();
+  return {
+    id: randomUUID(),
+    workspace: process.cwd(),
+    status: 'running',
+    phase: 'analyzing',
+    scope: ['code_quality'],
+    maxCycles: 1,
+    completedCycles: 0,
+    emptyAnalysisCount: 0,
+    createdAt: now,
+    updatedAt: now,
+    stoppedAt: null,
+    stopReason: null,
+    currentCycleId: null,
+    cycles: [],
+    settings: {
+      agents: {
+        analyzer: 'antigravity',
+        planner: 'antigravity',
+        coder: 'codex',
+        tester: 'codex'
+      }
+    },
+    events: [],
+    error: null,
+    ...overrides
+  };
+}
+
+function createStubAgentRunner({ analyzerOutput, plannerOutput, coderHandler, testerHandler }) {
+  const invocations = [];
+  const counts = { analyzer: 0, planner: 0, coder: 0, tester: 0 };
+
+  const runner = async (context, step, prompt, sandbox, emitter) => {
+    invocations.push({ role: step.role, agent: step.agent, prompt, sandbox });
+    if (step.role === 'analyzer') counts.analyzer++;
+    else if (step.role === 'planner') counts.planner++;
+    else if (step.role.startsWith('coder')) counts.coder++;
+    else if (step.role.startsWith('tester')) counts.tester++;
+
+    step.status = 'completed';
+    step.startedAt = new Date().toISOString();
+    step.finishedAt = new Date().toISOString();
+
+    let output = '';
+    if (step.role === 'analyzer') {
+      output = typeof analyzerOutput === 'function' ? analyzerOutput() : (analyzerOutput || JSON.stringify({
+        hasImprovement: true,
+        title: 'Improve error boundaries',
+        category: 'code_quality',
+        problem: 'Unhandled promise rejections',
+        evidence: 'server.js:100',
+        impact: 8,
+        confidence: 9,
+        effort: 2,
+        risk: 1,
+        priority: 36,
+        proposedScope: 'server.js',
+        acceptanceCriteria: 'Handle all edge cases and reject invalid inputs'
+      }));
+    } else if (step.role === 'planner') {
+      output = typeof plannerOutput === 'function' ? plannerOutput() : (plannerOutput || 'Implementation Plan:\n1. Wrap handlers in try/catch\n2. Add test coverage');
+    } else if (step.role.startsWith('coder')) {
+      output = typeof coderHandler === 'function' ? coderHandler({ step, prompt, invocationCount: counts.coder }) : (coderHandler || 'Summary: Implemented error boundaries in server.js');
+    } else if (step.role.startsWith('tester')) {
+      output = typeof testerHandler === 'function' ? testerHandler({ step, prompt, invocationCount: counts.tester }) : testerHandler;
+    }
+
+    step.output = output;
+    if (emitter) {
+      emitter(context, 'step.completed', { stepId: step.id, role: step.role, output });
+    }
+    return output;
+  };
+
+  return { runner, invocations, counts };
+}
 
 test('Continuous Improvement status mappings are defined and complete', () => {
   assert.ok(app.SESSION_STATUS_LABELS.running);

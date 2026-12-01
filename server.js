@@ -13,8 +13,6 @@ const SESSIONS_FILE = path.join(DATA, 'improvement-sessions.json');
 const config = JSON.parse(fs.readFileSync(fs.existsSync(path.join(ROOT, 'config.json')) ? path.join(ROOT, 'config.json') : path.join(ROOT, 'config.example.json'), 'utf8'));
 fs.mkdirSync(DATA, { recursive: true });
 
-function loadJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
-
 let runs = loadJson(RUNS_FILE, []);
 let improvementSessions = (() => {
   if (process.env.TEST_SESSIONS) {
@@ -251,6 +249,13 @@ async function continueChat(run, step, message, mode) {
 // CONTINUOUS SELF-IMPROVEMENT LOOP ORCHESTRATION
 // ==========================================================================
 
+/**
+ * Fixed maximum number of coder retry attempts allowed per improvement cycle,
+ * separate from the initial coder attempt.
+ * A value of 2 allows 1 initial attempt plus up to 2 retries (up to 3 total coder invocations).
+ */
+const DEFAULT_MAX_RETRIES_PER_CYCLE = 2;
+
 function extractJsonBlock(text) {
   if (!text) return null;
   const match = text.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/) || text.match(/(\{[\s\S]*?"hasImprovement"[\s\S]*?\})/);
@@ -314,8 +319,14 @@ If no significant improvements remain within scope, respond with:
 \`\`\``;
 }
 
-async function runImprovementCycle(session) {
+async function runImprovementCycle(session, customAgentRunner = null) {
+  const agentRunner = customAgentRunner || session.agentRunner || runAgent;
   if (session.status !== 'running') return;
+
+  session.maxRetriesPerCycle = Number.isInteger(session.maxRetriesPerCycle) && session.maxRetriesPerCycle >= 0
+    ? session.maxRetriesPerCycle
+    : DEFAULT_MAX_RETRIES_PER_CYCLE;
+  const maxRetries = session.maxRetriesPerCycle;
 
   if (session.completedCycles >= session.maxCycles) {
     session.status = 'completed';
@@ -351,7 +362,7 @@ async function runImprovementCycle(session) {
     cycle.steps.push(analyzerStep);
     emitSession(session, 'step.started', { cycleId: cycle.id, stepId: analyzerStep.id, role: 'analyzer' });
 
-    const analyzerOutput = await runAgent(session, analyzerStep, analyzerPrompt(session), 'read-only', emitSession);
+    const analyzerOutput = await agentRunner(session, analyzerStep, analyzerPrompt(session), 'read-only', emitSession);
     if (session.status !== 'running') return;
 
     let parsed = extractJsonBlock(analyzerOutput);
@@ -377,7 +388,7 @@ async function runImprovementCycle(session) {
         emitSession(session, 'session.completed', { reason: session.stopReason });
         return;
       }
-      setImmediate(() => runImprovementCycle(session));
+      setImmediate(() => runImprovementCycle(session, agentRunner));
       return;
     }
 
@@ -408,25 +419,32 @@ Produce a concise, clear implementation plan and confirm exact files to modify.
 Do NOT modify files.
 Do NOT install or change dependencies or git state.`;
 
-    const plannerOutput = await runAgent(session, plannerStep, plannerPrompt, 'read-only', emitSession);
+    const plannerOutput = await agentRunner(session, plannerStep, plannerPrompt, 'read-only', emitSession);
     if (session.status !== 'running') return;
     cycle.plan = plannerOutput;
     emitSession(session, 'cycle.plan_completed', { cycleId: cycle.id, plan: plannerOutput });
 
-    // 3. CODER & TESTER (repeat until Tester passes or the user pauses/stops)
+    // 3. CODER & TESTER (bounded retry loop capped at maxRetriesPerCycle)
     let isPass = false;
-    let attempt = 0;
     let testerOutput = '';
+    let verdict = null;
 
-    while (!isPass) {
+    while (true) {
       if (session.status !== 'running') return;
-      cycle.status = 'coding';
-      session.phase = 'coding';
+
+      const isRetry = cycle.retryCount > 0;
       const coderAgent = session.settings.agents.coder;
-      const coderStep = { id: randomUUID(), role: attempt === 0 ? 'coder' : 'coder_retry', agent: coderAgent, status: 'queued', output: '', logs: [] };
+      const coderStep = {
+        id: randomUUID(),
+        role: isRetry ? 'coder_retry' : 'coder',
+        agent: coderAgent,
+        status: 'queued',
+        output: '',
+        logs: []
+      };
       cycle.steps.push(coderStep);
 
-      const coderPrompt = attempt === 0
+      const coderPrompt = !isRetry
         ? `EXECUTION WORKFLOW IS APPROVED.
 You are the Coder for this improvement cycle.
 Workspace: ${session.workspace}
@@ -455,14 +473,23 @@ ${testerOutput}
 TASK:
 Fix the reported defects to satisfy the acceptance criteria. Do not expand scope.`;
 
-      const coderOutput = await runAgent(session, coderStep, coderPrompt, 'workspace-write', emitSession);
+      cycle.status = 'coding';
+      session.phase = 'coding';
+      const coderOutput = await agentRunner(session, coderStep, coderPrompt, 'workspace-write', emitSession);
       if (session.status !== 'running') return;
 
       // 4. TESTER
       cycle.status = 'testing';
       session.phase = 'testing';
       const testerAgent = session.settings.agents.tester;
-      const testerStep = { id: randomUUID(), role: attempt === 0 ? 'tester' : 'tester_retry', agent: testerAgent, status: 'queued', output: '', logs: [] };
+      const testerStep = {
+        id: randomUUID(),
+        role: isRetry ? 'tester_retry' : 'tester',
+        agent: testerAgent,
+        status: 'queued',
+        output: '',
+        logs: []
+      };
       cycle.steps.push(testerStep);
 
       const testerPrompt = `You are an independent Tester for this improvement cycle.
@@ -483,28 +510,55 @@ or
 VERDICT: FAIL - <concise reason>
 Do NOT modify source files.`;
 
-      testerOutput = await runAgent(session, testerStep, testerPrompt, 'read-only', emitSession);
+      testerOutput = await agentRunner(session, testerStep, testerPrompt, 'read-only', emitSession);
       if (session.status !== 'running') return;
 
-      // A Tester may mention an earlier FAIL before concluding PASS. Only the
-      // final explicit verdict line is authoritative.
-      isPass = extractFinalVerdict(testerOutput) === 'PASS';
+      // Parse verdict once
+      verdict = extractFinalVerdict(testerOutput);
+      isPass = verdict === 'PASS';
+
       if (isPass) {
         break;
       }
 
-      attempt++;
-      cycle.retryCount = attempt;
+      // Check if retry capacity remains before scheduling the next coder step
+      if (cycle.retryCount >= maxRetries) {
+        const now = new Date().toISOString();
+        cycle.status = 'blocked';
+        cycle.finishedAt = now;
+        cycle.testResult = {
+          pass: false,
+          verdict: verdict || null,
+          evidence: (testerOutput || '').slice(0, 1500)
+        };
+
+        session.status = 'blocked';
+        session.stoppedAt = now;
+        const reasonDetail = verdict === 'FAIL'
+          ? 'Tester đánh giá FAIL.'
+          : 'Tester không đưa ra kết luận PASS/FAIL hợp lệ.';
+        session.stopReason = `Đã đạt giới hạn tối đa ${maxRetries} lần thử lại coder. ${reasonDetail}`;
+        cycle.stopReason = session.stopReason;
+        emitSession(session, 'session.blocked', {
+          reason: session.stopReason,
+          error: session.stopReason,
+          cycleId: cycle.id,
+          verdict: verdict || null
+        });
+        return;
+      }
+
+      cycle.retryCount++;
       emitSession(session, 'cycle.retrying', {
         cycleId: cycle.id,
-        attempt,
-        verdict: extractFinalVerdict(testerOutput),
-        feedback: testerOutput.slice(-1500)
+        attempt: cycle.retryCount,
+        verdict,
+        feedback: (testerOutput || '').slice(-1500)
       });
     }
 
     if (isPass) {
-      cycle.testResult = { pass: true, evidence: testerOutput.slice(0, 1500) };
+      cycle.testResult = { pass: true, verdict: 'PASS', evidence: (testerOutput || '').slice(0, 1500) };
       cycle.status = 'completed';
       cycle.finishedAt = new Date().toISOString();
       session.completedCycles++;
@@ -516,7 +570,7 @@ Do NOT modify source files.`;
         session.stoppedAt = new Date().toISOString();
         emitSession(session, 'session.completed', { reason: session.stopReason });
       } else {
-        setImmediate(() => runImprovementCycle(session));
+        setImmediate(() => runImprovementCycle(session, agentRunner));
       }
     }
   } catch (err) {
@@ -613,6 +667,11 @@ const server = http.createServer(async (req, res) => {
 
       const now = new Date().toISOString();
       const maxCycles = Math.min(Math.max(parseInt(body.maxCycles, 10) || 5, 1), 10);
+      const maxRetriesPerCycle = Number.isInteger(body.maxRetriesPerCycle) && body.maxRetriesPerCycle >= 0
+        ? body.maxRetriesPerCycle
+        : (Number.isInteger(parseInt(body.maxRetriesPerCycle, 10)) && parseInt(body.maxRetriesPerCycle, 10) >= 0
+            ? parseInt(body.maxRetriesPerCycle, 10)
+            : DEFAULT_MAX_RETRIES_PER_CYCLE);
       const scope = Array.isArray(body.scope) && body.scope.length ? body.scope : ['ui', 'functionality', 'workflow', 'code_quality'];
 
       const session = {
@@ -622,6 +681,7 @@ const server = http.createServer(async (req, res) => {
         phase: 'analyzing',
         scope,
         maxCycles,
+        maxRetriesPerCycle,
         completedCycles: 0,
         emptyAnalysisCount: 0,
         createdAt: now,
@@ -733,4 +793,17 @@ const server = http.createServer(async (req, res) => {
 });
 
 const PORT = process.env.PORT || config.port || 4317;
-server.listen(PORT, '127.0.0.1', () => console.log(`Agent Workflow Studio: http://127.0.0.1:${PORT}`));
+if (require.main === module) {
+  server.listen(PORT, '127.0.0.1', () => console.log(`Agent Workflow Studio: http://127.0.0.1:${PORT}`));
+}
+
+module.exports = {
+  server,
+  DEFAULT_MAX_RETRIES_PER_CYCLE,
+  extractJsonBlock,
+  extractFinalVerdict,
+  runAgent,
+  runImprovementCycle,
+  emitSession,
+  improvementSessions
+};
