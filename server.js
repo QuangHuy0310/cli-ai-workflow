@@ -5,16 +5,26 @@ const { spawn } = require('child_process');
 const { randomUUID } = require('crypto');
 const { convertAttachments, attachmentContext } = require('./attachments');
 const { loadJson, saveJsonAtomic } = require('./persistence');
+const { profiles, selectProfile, approvalBefore, workflowPrompt, workflowRoleFiles, workflowSkillInstruction, hasBrowserEvidence } = require('./workflow');
 
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const DATA = process.env.DATA_DIR || path.join(ROOT, '.data');
 const RUNS_FILE = path.join(DATA, 'runs.json');
 const SESSIONS_FILE = path.join(DATA, 'improvement-sessions.json');
-const config = JSON.parse(fs.readFileSync(fs.existsSync(path.join(ROOT, 'config.json')) ? path.join(ROOT, 'config.json') : path.join(ROOT, 'config.example.json'), 'utf8'));
+const localConfig = path.join(ROOT, 'config.json');
+const configFile = process.env.WORKFLOW_CONFIG_FILE || (fs.existsSync(localConfig) ? localConfig : path.join(ROOT, 'config.example.json'));
+const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
 fs.mkdirSync(DATA, { recursive: true });
 
 let runs = loadJson(RUNS_FILE, []);
+for (const run of runs) {
+  if (!['running', 'queued'].includes(run.status)) continue;
+  run.status = 'failed';
+  run.error = 'Server đã khởi động lại giữa workflow.';
+  const step = run.steps.find(item => ['running', 'queued'].includes(item.status));
+  if (step) step.status = 'failed';
+}
 let improvementSessions = (() => {
   if (process.env.TEST_SESSIONS) {
     try { return JSON.parse(process.env.TEST_SESSIONS); } catch {}
@@ -85,7 +95,24 @@ function emitSession(session, type, payload = {}) {
 function safeWorkspace(value) {
   const resolved = path.resolve(value || ROOT);
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) throw new Error('Workspace does not exist');
-  return resolved;
+  return fs.realpathSync.native(resolved);
+}
+
+function workspaceKey(workspace) {
+  let resolved = path.resolve(workspace);
+  try { resolved = fs.realpathSync.native(resolved); } catch {}
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+const workspaceBusyMessage = 'Workspace đang có một workflow khác hoạt động hoặc chờ duyệt.';
+
+function workspaceBusy(workspace, exceptId) {
+  const key = workspaceKey(workspace);
+  const occupiesWorkspace = (item, activeStates) => item.id !== exceptId
+    && (activeStates.includes(item.status) || processes.has(item.id))
+    && workspaceKey(item.workspace) === key;
+  return runs.some(run => occupiesWorkspace(run, ['queued', 'running', 'awaiting_approval']))
+    || improvementSessions.some(session => occupiesWorkspace(session, ['running', 'analyzing', 'planning', 'coding', 'testing']));
 }
 
 function commandLooksAvailable(command) {
@@ -140,6 +167,14 @@ function selectWindowsDirectory() {
 }
 
 function rolePrompt(run, role) {
+  if (run.profile) {
+    const step = run.steps.find(item => item.role === role);
+    const independentReview = ['reviewer', 'impactReviewer'].includes(role);
+    const prior = run.steps.slice(0, run.steps.indexOf(step))
+      .filter(item => item.status === 'completed' && (!independentReview || ['planner', 'coder'].includes(item.role)))
+      .map(item => `## ${item.role}\n${item.output}`).join('\n\n');
+    return workflowPrompt(run, step, prior) + attachmentContext(run, role);
+  }
   const prior = run.steps.filter(s => s.output).map(s => `## ${s.role.toUpperCase()} OUTPUT\n${s.output}`).join('\n\n');
   const common = `You are the ${role} in an automated software workflow.\nWorkspace: ${run.workspace}\nUser request:\n${run.message}\n\n${prior}`;
   if (role === 'planner') return `${common}\n\nInspect the workspace. Produce a concise implementation plan, risks, and explicit acceptance criteria. Do not modify files.${attachmentContext(run, role)}`;
@@ -170,8 +205,11 @@ function runAgent(context, step, promptOverride = null, sandboxOverride = null, 
   return new Promise((resolve, reject) => {
     const adapter = config.agents[step.agent];
     if (!adapter) return reject(new Error(`Unknown agent: ${step.agent}`));
-    const prompt = promptOverride || rolePrompt(context, step.role);
-    const sandbox = sandboxOverride || (step.role === 'coder' ? 'workspace-write' : 'read-only');
+    let prompt = promptOverride || rolePrompt(context, step.role);
+    if (emitter === emitSession) {
+      prompt += '\n\n' + workflowSkillInstruction({ discipline: context.scope.includes('ui') ? 'mixed' : 'be' }, step);
+    }
+    const sandbox = sandboxOverride || (['coder', 'resolver'].includes(step.role) ? 'workspace-write' : 'read-only');
     const invocation = buildInvocation(adapter, step, prompt, context.workspace, sandbox);
     validateAttachmentInvocation(context, invocation);
     step.status = 'running'; step.startedAt = new Date().toISOString(); step.logs = [];
@@ -181,7 +219,7 @@ function runAgent(context, step, promptOverride = null, sandboxOverride = null, 
     const child = spawn(adapter.command, invocation.args, { cwd: context.workspace, shell: false, windowsHide: true, env: process.env });
     processes.set(context.id, child);
     let output = '', buffer = '', sawTurnCompleted = false, completionTimer = null;
-    let agyResultResponse = '';
+    let agyResultResponse = '', lastAgentMessage = '';
     const consume = chunk => {
       output += chunk.toString(); buffer += chunk.toString(); const lines = buffer.split(/\r?\n/); buffer = lines.pop();
       for (const line of lines) if (line.trim()) {
@@ -195,6 +233,7 @@ function runAgent(context, step, promptOverride = null, sandboxOverride = null, 
           if (adapter.eventFormat === 'codex-jsonl' && event.type === 'turn.completed' && !sawTurnCompleted) { sawTurnCompleted = true; completionTimer = setTimeout(() => { if (processes.get(context.id) === child) child.kill(); }, 300); }
         } catch {}
         const display = adapter.eventFormat === 'codex-jsonl' ? extractCodexText(line) : adapter.eventFormat === 'agy-jsonl' ? extractAgyText(line) : line;
+        if (display) lastAgentMessage = display;
         step.logs.push(line.slice(0, 4000)); emitter(context, 'step.log', { stepId: step.id, stream: 'stdout', text: display || line.slice(0, 1200) });
       }
     };
@@ -209,11 +248,9 @@ function runAgent(context, step, promptOverride = null, sandboxOverride = null, 
     child.on('close', code => {
       if (completionTimer) clearTimeout(completionTimer); processes.delete(context.id); if (buffer.trim()) consume('\n');
       step.exitCode = code; step.finishedAt = new Date().toISOString();
-      const extractor = adapter.eventFormat === 'agy-jsonl' ? extractAgyText : extractCodexText;
-      const messages = step.logs.map(extractor).filter(Boolean);
       step.output = adapter.eventFormat === 'agy-jsonl'
-        ? (agyResultResponse || messages.at(-1) || output.trim())
-        : (['codex-jsonl'].includes(adapter.eventFormat) ? (messages.at(-1) || output.trim()) : output.trim());
+        ? (agyResultResponse || lastAgentMessage || output.trim())
+        : (adapter.eventFormat === 'codex-jsonl' ? (lastAgentMessage || output.trim()) : output.trim());
       if (context.status === 'cancelled' || context.status === 'paused') return resolve(step.output);
       if (code === 0 || sawTurnCompleted) { step.status = 'completed'; emitter(context, 'step.completed', { stepId: step.id, output: step.output, sessionId: step.sessionId }); resolve(step.output); }
       else { step.status = 'failed'; emitter(context, 'step.failed', { stepId: step.id, exitCode: code }); reject(new Error(`${step.agent} exited with code ${code}`)); }
@@ -223,8 +260,40 @@ function runAgent(context, step, promptOverride = null, sandboxOverride = null, 
 }
 
 async function execute(run, startIndex = 0) {
+  if (run.status === 'cancelled') return;
   run.status = 'running'; emit(run, 'run.started');
   try {
+    if (run.profile) {
+      for (let index = startIndex; index < run.steps.length; index++) {
+        if (run.status === 'cancelled') return;
+        const step = run.steps[index];
+        const gate = approvalBefore(run, index);
+        if (gate && !step.approved) {
+          run.pendingApproval = { gate, stepId: step.id };
+          run.status = 'awaiting_approval';
+          emit(run, 'run.planned', { pendingApproval: run.pendingApproval });
+          return;
+        }
+        try {
+          const output = await runAgent(run, step);
+          if (run.status === 'cancelled') return;
+          if (step.role === 'tester' && extractFinalVerdict(output) !== 'PASS') {
+            throw new Error('Tester chưa xác nhận VERDICT: PASS.');
+          }
+          if (step.role === 'tester' && run.browserQA && !hasBrowserEvidence(output)) {
+            throw new Error('Browser QA chưa xác nhận PASS kèm bằng chứng kiểm thử.');
+          }
+        } catch (error) {
+          if (step.status !== 'failed' && run.status !== 'cancelled') {
+            step.status = 'failed';
+            emit(run, 'step.failed', { stepId: step.id });
+          }
+          throw error;
+        }
+      }
+      run.status = 'completed'; emit(run, 'run.completed');
+      return;
+    }
     const selectedSteps = run.initialMode === 'plan' && startIndex === 0 ? run.steps.slice(0, 1) : run.steps.slice(startIndex);
     for (const step of selectedSteps) { if (run.status === 'cancelled') break; await runAgent(run, step); }
     if (run.status !== 'cancelled') {
@@ -235,6 +304,7 @@ async function execute(run, startIndex = 0) {
 }
 
 async function continueChat(run, step, message, mode) {
+  if (run.status === 'cancelled') return;
   run.status = 'running'; run.chat ||= []; emit(run, 'run.started');
   const userMessage = { id: randomUUID(), role: 'user', target: step.role, mode, text: message, at: new Date().toISOString() }; run.chat.push(userMessage); emit(run, 'chat.message', { message: userMessage });
   try {
@@ -254,6 +324,7 @@ async function continueChat(run, step, message, mode) {
       if (currentStep.id !== step.id) emit(run, 'workflow.handoff', { from: previousRole, to: currentStep.role, stepId: currentStep.id });
       const sandbox = mode === 'execute' && currentStep.role === 'coder' ? 'workspace-write' : 'read-only';
       upstreamOutput = await runAgent(run, currentStep, prompt + attachmentContext(run, currentStep.role), sandbox);
+      if (run.status === 'cancelled') return;
       const reply = { id: randomUUID(), role: 'assistant', target: currentStep.role, agent: currentStep.agent, mode, text: upstreamOutput, at: new Date().toISOString() };
       run.chat.push(reply); emit(run, 'chat.message', { message: reply });
       previousRole = currentStep.role;
@@ -261,7 +332,7 @@ async function continueChat(run, step, message, mode) {
     if (mode === 'discuss' && run.initialMode === 'plan') { run.status = 'awaiting_approval'; emit(run, 'run.planned'); }
     else { run.status = 'completed'; emit(run, 'run.completed'); }
   }
-  catch (error) { run.status = 'failed'; run.error = error.message; emit(run, 'run.failed', { error: error.message }); }
+  catch (error) { if (run.status !== 'cancelled') { run.status = 'failed'; run.error = error.message; emit(run, 'run.failed', { error: error.message }); } }
 }
 
 // ==========================================================================
@@ -624,7 +695,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
     if (req.method === 'GET' && url.pathname === '/api/bootstrap') {
-      return sendJson(res, 200, { agents: publicAgents(), runs, improvementSessions });
+      return sendJson(res, 200, { agents: publicAgents(), runs, improvementSessions, workflowProfiles: profiles, defaultWorkspace: ROOT });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/select-directory') {
@@ -637,31 +708,67 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req, 8_000_000);
       const message = typeof body.message === 'string' ? body.message.trim() : '';
       if (!message && !body.attachments?.length) return sendJson(res, 400, { error: 'Nhập yêu cầu hoặc đính kèm tài liệu.' });
-      const workspace = safeWorkspace(body.workspace), roles = ['planner', 'coder', 'tester']; for (const role of roles) if (!config.agents[body.agents?.[role]]) return sendJson(res, 400, { error: `Choose an agent for ${role}` });
+      const workspace = safeWorkspace(body.workspace);
+      const profile = body.profile == null ? null : selectProfile(body.profile, body.risk);
+      const roles = profile ? [...profiles[profile]] : ['planner', 'coder', 'tester'];
+      if (profile && body.browserQA === true && !roles.includes('auditor')) {
+        roles.splice(roles.indexOf('tester'), 0, 'auditor');
+      }
+      for (const role of roles) if (!Object.hasOwn(config.agents, body.agents?.[role])) return sendJson(res, 400, { error: `Choose an agent for ${role}` });
       const initialMode = body.initialMode === 'plan' ? 'plan' : 'execute';
       const attachments = await convertAttachments(body.attachments);
       const request = message || 'Đọc tài liệu đính kèm và lập kế hoạch triển khai.';
       const now = new Date().toISOString(), run = { id: randomUUID(), title: (message || attachments[0].name).slice(0, 80), message: request, attachments, workspace, initialMode, status: 'queued', createdAt: now, updatedAt: now, events: [], chat: [], steps: roles.map(role => ({ id: randomUUID(), role, agent: body.agents[role], status: 'queued', output: '', logs: [], sessionId: null })) };
       const planner = run.steps[0];
+      if (profile) {
+        run.profile = profile;
+        run.discipline = ['fe', 'be', 'mixed'].includes(body.discipline) ? body.discipline : 'mixed';
+        run.browserQA = body.browserQA === true;
+        for (const step of run.steps) workflowRoleFiles(run, step);
+      }
       validateAttachmentInvocation(run, buildInvocation(config.agents[planner.agent], planner, rolePrompt(run, 'planner'), workspace, 'read-only'));
+      if (workspaceBusy(workspace)) return sendJson(res, 409, { error: workspaceBusyMessage });
       runs.unshift(run); saveRuns(); sendJson(res, 201, run); setImmediate(() => execute(run)); return;
+    }
+
+    const approval = url.pathname.match(/^\/api\/runs\/([^/]+)\/approve$/);
+    if (req.method === 'POST' && approval) {
+      const run = runs.find(item => item.id === approval[1]);
+      if (!run) return sendJson(res, 404, { error: 'Run not found' });
+      const body = await readBody(req);
+      const pending = run.pendingApproval;
+      if (run.status !== 'awaiting_approval' || !pending || body.stepId !== pending.stepId) {
+        return sendJson(res, 409, { error: 'Bước này không còn chờ duyệt.' });
+      }
+      if (workspaceBusy(run.workspace, run.id)) return sendJson(res, 409, { error: workspaceBusyMessage });
+      const index = run.steps.findIndex(step => step.id === pending.stepId);
+      run.steps[index].approved = true;
+      run.pendingApproval = null;
+      run.status = 'queued';
+      saveRuns();
+      sendJson(res, 202, run);
+      setImmediate(() => execute(run, index));
+      return;
     }
 
     const chat = url.pathname.match(/^\/api\/runs\/([^/]+)\/chat$/);
     if (req.method === 'POST' && chat) {
       const run = runs.find(r => r.id === chat[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' });
-      if (processes.has(run.id)) return sendJson(res, 409, { error: 'Workflow is already running' });
+      if (run.profile) return sendJson(res, 409, { error: 'Dùng nút duyệt bước để tiếp tục workflow theo profile.' });
       const body = await readBody(req); const step = run.steps.find(s => s.role === body.role);
       if (!step) return sendJson(res, 400, { error: 'Invalid role' }); if (!body.message?.trim()) return sendJson(res, 400, { error: 'Message is required' });
       const mode = body.mode === 'execute' ? 'execute' : 'discuss';
       if (!step.sessionId) return sendJson(res, 409, { error: 'Role này chưa có session để tiếp tục. Hãy chạy step đó trước.' });
+      if (['queued', 'running'].includes(run.status) || processes.has(run.id)) return sendJson(res, 409, { error: 'Workflow is already running' });
+      if (workspaceBusy(run.workspace, run.id)) return sendJson(res, 409, { error: workspaceBusyMessage });
+      run.status = 'queued';
       sendJson(res, 202, run); setImmediate(() => continueChat(run, step, body.message.trim(), mode)); return;
     }
 
     const cancel = url.pathname.match(/^\/api\/runs\/([^/]+)\/cancel$/);
     if (req.method === 'POST' && cancel) {
       const run = runs.find(r => r.id === cancel[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' });
-      run.status = 'cancelled'; processes.get(run.id)?.kill(); emit(run, 'run.cancelled'); return sendJson(res, 200, run);
+      run.status = 'cancelled'; run.pendingApproval = null; processes.get(run.id)?.kill(); emit(run, 'run.cancelled'); return sendJson(res, 200, run);
     }
 
     const retry = url.pathname.match(/^\/api\/runs\/([^/]+)\/steps\/([^/]+)\/retry$/);
@@ -669,8 +776,12 @@ const server = http.createServer(async (req, res) => {
       const run = runs.find(r => r.id === retry[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' });
       if (processes.has(run.id)) return sendJson(res, 409, { error: 'Workflow is already running' });
       const startIndex = run.steps.findIndex(s => s.id === retry[2]);
-      if (startIndex < 0 || run.steps[startIndex].status !== 'failed') return sendJson(res, 409, { error: 'Only a failed step can be retried' });
-      for (const step of run.steps.slice(startIndex)) { step.status = 'queued'; step.output = ''; step.logs = []; }
+      if (run.status !== 'failed' || startIndex < 0 || run.steps[startIndex].status !== 'failed') return sendJson(res, 409, { error: 'Only a failed step can be retried' });
+      if (workspaceBusy(run.workspace, run.id)) return sendJson(res, 409, { error: workspaceBusyMessage });
+      for (const [offset, step] of run.steps.slice(startIndex).entries()) {
+        step.status = 'queued'; step.output = ''; step.logs = [];
+        if (run.profile && offset > 0) { delete step.approved; step.sessionId = null; }
+      }
       run.status = 'queued'; delete run.error; emit(run, 'run.retrying', { stepId: retry[2] }); sendJson(res, 202, run); setImmediate(() => execute(run, startIndex)); return;
     }
 
@@ -691,11 +802,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const workspace = safeWorkspace(body.workspace);
 
-      // Guard: No two active sessions on same workspace simultaneously
-      const hasActive = improvementSessions.some(s => s.workspace === workspace && ['running', 'analyzing', 'planning', 'coding', 'testing'].includes(s.status));
-      if (hasActive) {
-        return sendJson(res, 409, { error: 'Đang có một phiên tự động cải tiến đang hoạt động trên workspace này.' });
-      }
+      if (workspaceBusy(workspace)) return sendJson(res, 409, { error: workspaceBusyMessage });
 
       const agents = body.agents || {};
       for (const role of ['planner', 'coder', 'tester']) {
@@ -785,12 +892,11 @@ const server = http.createServer(async (req, res) => {
       const session = improvementSessions.find(s => s.id === impSessionResume[1]);
       if (!session) return sendJson(res, 404, { error: 'Session not found' });
       if (session.status !== 'paused') return sendJson(res, 409, { error: 'Session is not paused' });
+      const stopping = processes.get(session.id);
+      if (stopping) await new Promise(resolve => stopping.once('close', resolve));
+      if (session.status !== 'paused') return sendJson(res, 409, { error: 'Session is not paused' });
 
-      // Guard: No duplicate active session on workspace
-      const hasActive = improvementSessions.some(s => s.id !== session.id && s.workspace === session.workspace && ['running', 'analyzing', 'planning', 'coding', 'testing'].includes(s.status));
-      if (hasActive) {
-        return sendJson(res, 409, { error: 'Đang có một phiên khác hoạt động trên workspace này.' });
-      }
+      if (workspaceBusy(session.workspace, session.id)) return sendJson(res, 409, { error: workspaceBusyMessage });
 
       session.status = 'running';
       session.stopReason = null;

@@ -10,7 +10,7 @@
 const STATUS_LABELS = {
   queued: { label: 'Đang xếp hàng', class: 'status-queued' },
   running: { label: 'Đang xử lý', class: 'status-running' },
-  awaiting_approval: { label: 'Chờ duyệt kế hoạch', class: 'status-waiting' },
+  awaiting_approval: { label: 'Chờ phê duyệt', class: 'status-waiting' },
   completed: { label: 'Hoàn thành', class: 'status-completed' },
   failed: { label: 'Thất bại', class: 'status-failed' },
   cancelled: { label: 'Đã dừng', class: 'status-cancelled' }
@@ -46,6 +46,10 @@ const ROLE_LABELS = {
   planner: { name: 'Planner', action: 'Lập kế hoạch' },
   coder: { name: 'Coder', action: 'Thực thi mã nguồn' },
   tester: { name: 'Tester', action: 'Nghiệm thu độc lập' },
+  reviewer: { name: 'Review code' },
+  impactReviewer: { name: 'Review ảnh hưởng' },
+  resolver: { name: 'Xử lý finding' },
+  auditor: { name: 'Audit cuối' },
   analyzer: { name: 'Analyzer', action: 'Khảo sát workspace' }
 };
 
@@ -295,8 +299,8 @@ function checkAgentAvailability() {
   const banner = $('agentWarningBanner');
   if (!banner) return;
 
-  const selectedAgents = [$('planner')?.value, $('coder')?.value, $('tester')?.value].filter(Boolean);
-  const unavailable = selectedAgents.map(id => state.agents[id]).filter(a => a && !a.available);
+  const selectedAgents = new Set(Array.from(document.querySelectorAll('#workflowAgents select'), item => item.value));
+  const unavailable = [...selectedAgents].map(id => state.agents[id]).filter(a => a && !a.available);
 
   if (unavailable.length > 0) {
     const names = unavailable.map(a => a.label || a.id).join(', ');
@@ -308,7 +312,40 @@ function checkAgentAvailability() {
   }
 }
 
+const workflowAgentChoices = new Map();
+
+function renderWorkflowAgentFields() {
+  const container = $('workflowAgents');
+  if (!container) return;
+  const risk = $('workflowRisk').value;
+  const profile = { low: 'FAST', normal: 'STANDARD', high: 'STRICT' }[risk];
+  const roles = [...(state.workflowProfiles?.[profile] || [])];
+  if (!roles.length) return;
+  if ($('workflowBrowserQA').checked && !roles.includes('auditor')) roles.splice(roles.indexOf('tester'), 0, 'auditor');
+  for (const select of container.querySelectorAll('select')) workflowAgentChoices.set(select.id, select.value);
+  $('workflowPlanOption').hidden = profile === 'STRICT';
+  $('workflowRoute').textContent = roles.map(role => ROLE_LABELS[role].name).join(' → ');
+  const agents = Object.values(state.agents);
+  const defaultAgent = agents.find(agent => agent.available)?.id || agents[0]?.id;
+  container.innerHTML = roles.map(role => `
+    <div class="role-card">
+      <label class="role-title" for="${role}">${ROLE_LABELS[role].name}</label>
+      <div class="select-wrapper">
+        <select id="${role}" required>${agentOptions(workflowAgentChoices.get(role) || defaultAgent)}</select>
+        <span class="select-arrow" aria-hidden="true"></span>
+      </div>
+    </div>`).join('');
+  checkAgentAvailability();
+}
+
 function renderDetailHeader(run) {
+  const approval = $('approveWorkflowStep');
+  if (approval) {
+    const labels = { plan: 'Duyệt kế hoạch', review: 'Duyệt hai báo cáo review', browser: 'Cho phép Browser QA' };
+    const label = run.status === 'awaiting_approval' && labels[run.pendingApproval?.gate];
+    approval.classList.toggle('hidden', !label);
+    approval.textContent = label || '';
+  }
   if (!run) return;
   const statusMeta = STATUS_LABELS[run.status] || { label: run.status, class: 'status-queued' };
   const runStatus = $('runStatus');
@@ -319,11 +356,11 @@ function renderDetailHeader(run) {
   const runTitle = $('runTitle');
   if (runTitle) runTitle.textContent = run.title || 'Workflow không tên';
   const runMeta = $('runMeta');
-  if (runMeta) runMeta.textContent = `${run.workspace} · Khởi tạo lúc: ${formatDateVi(run.createdAt)}`;
+  if (runMeta) runMeta.textContent = `${run.profile ? run.profile + ' · ' : ''}${run.workspace} · Khởi tạo lúc: ${formatDateVi(run.createdAt)}`;
 
   const cancelBtn = $('cancelRun');
   if (cancelBtn) {
-    const isCancellable = ['queued', 'running'].includes(run.status);
+    const isCancellable = ['queued', 'running', 'awaiting_approval'].includes(run.status);
     cancelBtn.classList.toggle('hidden', !isCancellable);
   }
 }
@@ -410,6 +447,8 @@ function renderChat(run) {
   const chatMessages = $('chatMessages');
   const chatRole = $('chatRole');
   if (!chatMessages || !run) return;
+  $('legacyRunChat')?.classList.toggle('hidden', Boolean(run.profile));
+  if (run.profile) return;
 
   if (chatRole) {
     chatRole.innerHTML = (run.steps || []).map(step => {
@@ -522,6 +561,10 @@ function connectRunEvents(runId) {
 function applyEvent(e) {
   const run = state.selected;
   if (!run) return;
+  if (e.type === 'step.log') {
+    appendLog(e.text, e.stream === 'stderr');
+    return;
+  }
 
   if (e.type === 'snapshot') {
     state.selected = e.run;
@@ -542,6 +585,7 @@ function applyEvent(e) {
 
   if (runStateMap[e.type]) {
     run.status = runStateMap[e.type];
+    if (run.profile) run.pendingApproval = e.pendingApproval || null;
     const statusMeta = STATUS_LABELS[run.status];
     if (statusMeta) announceToScreenReader(`Workflow chuyển sang trạng thái: ${statusMeta.label}`);
   }
@@ -564,9 +608,15 @@ function applyEvent(e) {
   }
 
   if (e.type === 'workflow.handoff') appendLog(`[handoff] ${e.from} → ${e.to}`);
-  if (e.type === 'skill.selected') appendLog(`[design skill] ${e.skill}`);
-  if (e.type === 'run.planned') appendLog('[plan] Kế hoạch đã hoàn thành và đang chờ bạn xem xét duyệt.');
-  if (e.type === 'step.log') appendLog(e.text, e.stream === 'stderr');
+  if (e.type === 'skill.selected') appendLog(`[skill] ${e.skill}`);
+  if (e.type === 'run.planned') {
+    const waiting = {
+      plan: 'Chờ duyệt kế hoạch.',
+      review: 'Chờ duyệt hai báo cáo review.',
+      browser: 'Chờ cho phép kiểm thử trình duyệt.'
+    };
+    appendLog(waiting[e.pendingApproval?.gate || 'plan']);
+  }
   if (e.type === 'run.failed') { appendLog(e.error, true); showToast(`Workflow thất bại: ${e.error}`, 'error'); }
   if (e.type === 'run.completed') showToast('Workflow đã hoàn thành xuất sắc!', 'success');
 
@@ -951,6 +1001,10 @@ function connectImprovementEvents(sessionId) {
 function applyImprovementEvent(e) {
   const session = state.selectedImprovementSession;
   if (!session) return;
+  if (e.type === 'step.log') {
+    appendImpLog(e.text, e.stream === 'stderr');
+    return;
+  }
 
   if (e.type === 'snapshot') {
     state.selectedImprovementSession = e.session;
@@ -1003,8 +1057,6 @@ function applyImprovementEvent(e) {
       if (e.cycle) Object.assign(activeCycle, e.cycle);
     }
   }
-
-  if (e.type === 'step.log') appendImpLog(e.text, e.stream === 'stderr');
 
   renderImprovementDetail(session);
 }
@@ -1096,25 +1148,30 @@ function setupEventListeners() {
   });
 
   $('cancelRun')?.addEventListener('click', cancelRun);
+  $('workflowRisk')?.addEventListener('change', renderWorkflowAgentFields);
+  $('workflowBrowserQA')?.addEventListener('change', renderWorkflowAgentFields);
+  $('workflowAgents')?.addEventListener('change', checkAgentAvailability);
+  $('approveWorkflowStep')?.addEventListener('click', async () => {
+    const run = state.selected;
+    if (!run?.pendingApproval) return;
+    const button = $('approveWorkflowStep');
+    button.disabled = true;
+    try {
+      await api(`/api/runs/${run.id}/approve`, {
+        method: 'POST', body: JSON.stringify({ stepId: run.pendingApproval.stepId })
+      });
+    } catch (error) {
+      showToast(error.message, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   // Directory selection
   $('workspace')?.addEventListener('click', selectDirectory);
   $('selectDirBtn')?.addEventListener('click', selectDirectory);
   $('impWorkspace')?.addEventListener('click', selectImpDirectory);
   $('impSelectDirBtn')?.addEventListener('click', selectImpDirectory);
-
-  // Agent role changes
-  ['planner', 'coder', 'tester'].forEach(role => {
-    $(role)?.addEventListener('change', checkAgentAvailability);
-  });
-
-  // Segmented mode selector
-  document.querySelectorAll('input[name="modeChoice"]').forEach(radio => {
-    radio.addEventListener('change', () => {
-      const select = $('initialMode');
-      if (select) select.value = radio.value;
-    });
-  });
 
   // Chat mode change placeholder update
   $('chatMode')?.addEventListener('change', () => {
@@ -1139,12 +1196,11 @@ function setupEventListeners() {
     const fileInput = $('runAttachments');
     const files = Array.from(fileInput?.files || []);
     const workspace = $('workspace')?.value.trim();
-    const initialMode = $('initialMode')?.value || 'plan';
-    const agents = {
-      planner: $('planner')?.value,
-      coder: $('coder')?.value,
-      tester: $('tester')?.value
-    };
+    const risk = $('workflowRisk')?.value;
+    const initialMode = risk === 'high' || $('workflowPlanApproval')?.checked ? 'plan' : 'execute';
+    const discipline = $('workflowDiscipline')?.value;
+    const browserQA = $('workflowBrowserQA')?.checked;
+    const agents = Object.fromEntries(Array.from(document.querySelectorAll('#workflowAgents select'), select => [select.id, select.value]));
 
     const validationError = !message && !files.length ? 'Nhập yêu cầu hoặc đính kèm tài liệu.'
       : files.length > 3 || files.reduce((total, file) => total + file.size, 0) > 5 * 1024 * 1024
@@ -1156,8 +1212,8 @@ function setupEventListeners() {
 
     if (initialMode === 'execute') {
       const confirmed = await confirmExecution(
-        'Bắt đầu chế độ Plan & Execute?',
-        'Bạn đã chọn chế độ <strong>Plan & Execute</strong>. Sau khi Planner lên kế hoạch xong, workflow sẽ tự động chuyển sang Coder để sửa workspace.'
+        'Cho phép sửa workspace?',
+        'Coder sẽ bắt đầu sửa workspace sau khi Planner hoàn thành kế hoạch.'
       );
       if (!confirmed) return;
     }
@@ -1170,7 +1226,7 @@ function setupEventListeners() {
       const attachments = await Promise.all(files.map(readRunAttachment));
       const run = await api('/api/runs', {
         method: 'POST',
-        body: JSON.stringify({ workspace, message, initialMode, agents, attachments })
+        body: JSON.stringify({ workspace, message, initialMode, agents, attachments, profile: 'AUTO', risk, discipline, browserQA })
       });
       state.runs.unshift(run);
       $('message').value = '';
@@ -1363,17 +1419,13 @@ async function boot() {
     renderConnection('reconnecting', 'Đang tải dữ liệu…');
     const data = await api('/api/bootstrap');
     state.agents = data.agents || {};
+    state.workflowProfiles = data.workflowProfiles || {};
+    for (const id of ['workspace', 'impWorkspace']) {
+      const field = $(id);
+      if (field && !field.value) field.value = data.defaultWorkspace || '';
+    }
     state.runs = data.runs || [];
     state.improvementSessions = data.improvementSessions || [];
-
-    // Populate role selectors
-    ['planner', 'coder', 'tester'].forEach(role => {
-      const select = $(role);
-      if (select) {
-        const defaultChoice = role === 'coder' ? 'codex' : role === 'planner' ? 'antigravity' : 'codex';
-        select.innerHTML = agentOptions(defaultChoice);
-      }
-    });
 
     ['impPlanner', 'impCoder', 'impTester'].forEach(id => {
       const select = $(id);
@@ -1384,7 +1436,7 @@ async function boot() {
       }
     });
 
-    checkAgentAvailability();
+    renderWorkflowAgentFields();
     renderRuns();
     renderImprovementHistory();
     renderConnection('online', 'Local server online');

@@ -199,7 +199,6 @@ test('Tester verdict evaluator correctly detects PASS and FAIL', () => {
   assert.equal(evalVerdict('No verdict included in response'), null);
 });
 
-<<<<<<< HEAD
 test('Improvement workflow publishes every live phase transition', () => {
   const fs = require('node:fs');
   const path = require('node:path');
@@ -214,7 +213,8 @@ test('Improvement workflow publishes every live phase transition', () => {
   }
   assert.match(appSource, /e\.type === 'cycle\.phase_changed'/);
   assert.match(appSource, /activeCycle\.status = e\.phase/);
-=======
+});
+
 test('Vietnamese execution command detection recognizes documented phrases', () => {
   const positiveCommands = [
     'hãy thực thi',
@@ -262,5 +262,4 @@ test('User-facing files are valid UTF-8 without U+FFFD or known mojibake sequenc
     const match = content.match(mojibakePattern);
     assert.equal(match, null, `${relPath} contains suspected mojibake sequence: ${match ? JSON.stringify(match[0]) : ''}`);
   }
->>>>>>> 713809c (test: add test suite for continuous improvement cycles and validation logic)
 });

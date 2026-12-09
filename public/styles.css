@@ -694,83 +694,6 @@ textarea {
 }
 
 /* ==========================================================================
-   SEGMENTED MODE SELECTOR (RADIO GROUP)
-   ========================================================================== */
-
-.segmented-mode-selector {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.segmented-mode-card {
-  display: block;
-  cursor: pointer;
-  border: 1px solid var(--border-medium);
-  border-radius: var(--radius-lg);
-  padding: 14px 16px;
-  background: var(--surface-2);
-  transition: border-color var(--motion-fast), background-color var(--motion-fast);
-}
-
-.segmented-mode-card:hover {
-  border-color: var(--border-strong);
-}
-
-.segmented-mode-card:has(input:checked) {
-  border-color: var(--accent);
-  background: rgba(183, 243, 74, 0.05);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-.segmented-mode-card input[type="radio"] {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.segmented-mode-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-
-.segmented-mode-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.recommended-badge {
-  font-size: 11px;
-  font-weight: 700;
-  background: var(--accent-subtle);
-  color: var(--accent);
-  padding: 2px 8px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--accent-border);
-}
-
-.warning-tag {
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--status-waiting-bg);
-  color: var(--status-waiting);
-  padding: 2px 8px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--status-waiting-border);
-}
-
-.segmented-mode-desc {
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.4;
-  display: block;
-}
-
-/* ==========================================================================
    MAIN CONTENT & COMPOSER (FOCUSED ON FUNCTION)
    ========================================================================== */
 
@@ -831,6 +754,28 @@ textarea {
   padding: 4px 8px;
   border-radius: var(--radius-full);
   white-space: nowrap;
+}
+
+.workflow-options {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
+
+.workflow-options summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.workflow-options[open] summary {
+  margin-bottom: 12px;
+}
+
+.workflow-options > label:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .agent-roles-grid {
@@ -1877,9 +1822,6 @@ textarea {
     grid-template-columns: 1fr;
   }
 
-  .segmented-mode-selector {
-    grid-template-columns: 1fr;
-  }
 
   .chat-controls-bar {
     flex-direction: column;

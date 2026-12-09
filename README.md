@@ -14,6 +14,14 @@ Mở `http://127.0.0.1:4317`.
 
 Nhấp trực tiếp vào trường **Workspace** để mở hộp thoại chọn thư mục native của Windows. Đường dẫn được điền tự động sau khi chọn.
 
+## Quy trình theo profile
+
+Form tạo workflow chọn FAST, STANDARD hoặc STRICT theo mức rủi ro và chỉ hiển thị vai trò cần cấu hình. STRICT dừng để duyệt kế hoạch và hai báo cáo review. Nếu bật Browser QA, app hỏi riêng trước khi chạy Tester.
+
+Mỗi workspace chạy một workflow hoặc phiên cải tiến tại một thời điểm. Workflow chờ duyệt vẫn giữ workspace. Browser QA cần kết quả PASS riêng và báo cáo ngắn về trình duyệt, luồng đã thử và kết quả quan sát.
+
+App dùng bộ quy tắc [.ai](.ai/README.md) và bộ skill đi kèm tại [.ai/roles](.ai/roles). Có thể đặt `WORKFLOW_SKILLS_HOME` để dùng bản khác. CLI cần có quyền đọc thư mục này. Codex nhận sandbox theo vai trò. Với adapter khác, cần cấu hình cơ chế sandbox phù hợp của CLI nếu phải cưỡng chế quyền chỉ đọc.
+
 ## Antigravity CLI
 
 Adapter mặc định dùng executable chính thức `agy` với chế độ headless `-p --output-format stream-json`. Nếu `agy` chưa nằm trong `PATH`, hãy cài Antigravity CLI hoặc tạo `config.json` từ `config.example.json` và dùng đường dẫn tuyệt đối tới `agy.exe`.

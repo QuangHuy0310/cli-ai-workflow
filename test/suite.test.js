@@ -8,7 +8,7 @@ test('Status mappings: workflows and improvement sessions', () => {
   // Workflow status
   assert.equal(app.STATUS_LABELS.queued.label, 'Đang xếp hàng');
   assert.equal(app.STATUS_LABELS.running.label, 'Đang xử lý');
-  assert.equal(app.STATUS_LABELS.awaiting_approval.label, 'Chờ duyệt kế hoạch');
+  assert.equal(app.STATUS_LABELS.awaiting_approval.label, 'Chờ phê duyệt');
   assert.equal(app.STATUS_LABELS.completed.label, 'Hoàn thành');
   assert.equal(app.STATUS_LABELS.failed.label, 'Thất bại');
   assert.equal(app.STATUS_LABELS.cancelled.label, 'Đã dừng');
@@ -135,9 +135,32 @@ test('Server endpoints and UI integration', async () => {
     error: null
   }));
 
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dataDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'workflow-suite-'));
+  const configFile = path.join(dataDir, 'config.json');
+  const stub = {
+    command: process.execPath,
+    input: 'stdin',
+    args: ['-e', [
+      "let prompt = '';",
+      "process.stdin.on('data', chunk => prompt += chunk);",
+      "process.stdin.on('end', () => {",
+      "  if (!prompt.includes('Profile: STRICT.')) return setTimeout(() => console.log('{}'), 1500);",
+      "  if (prompt.includes('Browser QA was approved')) {",
+      "    const fs = require('fs');",
+      "    const marker = require('path').join(process.env.DATA_DIR, 'browser-attempt');",
+      "    if (fs.existsSync(marker)) console.log('BROWSER_QA: PASS\\nBROWSER_EVIDENCE: Fixture browser checked the requested flow');",
+      "    else { fs.writeFileSync(marker, '1'); console.log('BROWSER_QA: BLOCKED'); }",
+      "  }",
+      "  console.log('Fixture\\nVERDICT: PASS');",
+      "});"
+    ].join('\n')]
+  };
+  fs.writeFileSync(configFile, JSON.stringify({ agents: { antigravity: stub, codex: stub }}));
   const child = spawn('node', ['server.js'], {
     cwd: process.cwd(),
-    env: { ...process.env, PORT: String(TEST_PORT), TEST_SESSIONS: JSON.stringify(seededSessions) },
+    env: { ...process.env, PORT: String(TEST_PORT), DATA_DIR: dataDir, WORKFLOW_CONFIG_FILE: configFile, TEST_SESSIONS: JSON.stringify(seededSessions) },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true
   });
@@ -187,6 +210,46 @@ test('Server endpoints and UI integration', async () => {
     assert.ok(bootData.agents);
     assert.ok(Array.isArray(bootData.runs));
     assert.ok(Array.isArray(bootData.improvementSessions));
+    assert.equal(bootData.defaultWorkspace, process.cwd());
+    assert.deepEqual(bootData.workflowProfiles.FAST, ['planner', 'coder', 'tester']);
+
+    const roles = bootData.workflowProfiles.STRICT;
+    const createdProfileRun = await post('/api/runs', {
+      workspace: process.cwd(), message: 'Verify workflow routing', profile: 'AUTO',
+      risk: 'high', initialMode: 'execute', browserQA: true,
+      agents: Object.fromEntries(roles.map(role => [role, 'codex']))
+    });
+    assert.equal(createdProfileRun.status, 201, createdProfileRun.body);
+    const profileRunId = JSON.parse(createdProfileRun.body).id;
+    const waitForRun = async predicate => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const snapshot = JSON.parse((await get('/api/bootstrap')).body);
+        const run = snapshot.runs.find(item => item.id === profileRunId);
+        if (predicate(run)) return run;
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      assert.fail('Workflow did not reach the expected state');
+    };
+    for (const gate of ['plan', 'review', 'browser']) {
+      const waiting = await waitForRun(run => run.pendingApproval?.gate === gate);
+      if (gate === 'plan') {
+        const agents = { planner: 'codex', coder: 'codex', tester: 'codex' };
+        const competingRun = await post('/api/runs', { workspace: waiting.workspace, message: 'Competing workflow', agents });
+        assert.equal(competingRun.status, 409);
+        const competingSession = await post('/api/improvement-sessions', { workspace: waiting.workspace, agents });
+        assert.equal(competingSession.status, 409);
+      }
+      const url = `/api/runs/${profileRunId}/approve`;
+      assert.equal((await post(url, { stepId: 'stale' })).status, 409);
+      assert.equal((await post(url, { stepId: waiting.pendingApproval.stepId })).status, 202);
+    }
+    const blockedBrowser = await waitForRun(run => run.status === 'failed');
+    assert.match(blockedBrowser.error, /Browser QA/);
+    const failedTester = blockedBrowser.steps.at(-1);
+    assert.equal(failedTester.status, 'failed');
+    assert.equal((await post(`/api/runs/${profileRunId}/steps/${failedTester.id}/retry`)).status, 202);
+    const finished = await waitForRun(run => run.status === 'completed');
+    assert.ok(finished.steps.every(step => step.status === 'completed'));
 
     // 4. Verify Improvement Sessions API
     const listRes = await get('/api/improvement-sessions');
@@ -254,6 +317,11 @@ test('Server endpoints and UI integration', async () => {
       agents: { planner: 'antigravity', coder: 'codex', tester: 'codex' }
     });
     assert.equal(duplicatePost.status, 409);
+    const runDuringImprovement = await post('/api/runs', {
+      workspace: process.cwd(), message: 'Competing workflow',
+      agents: { planner: 'codex', coder: 'codex', tester: 'codex' }
+    });
+    assert.equal(runDuringImprovement.status, 409);
 
     // Verify Pause (running -> paused)
     const pauseRes = await post(`/api/improvement-sessions/${created.id}/pause`);
@@ -281,7 +349,7 @@ test('Server endpoints and UI integration', async () => {
 
     // 8. Test cancellation directly from paused: running -> paused -> cancelled
     const validPost2 = await post('/api/improvement-sessions', {
-      workspace: process.cwd(),
+      workspace: dataDir,
       maxCycles: 2,
       scope: ['code_quality'],
       agents: {

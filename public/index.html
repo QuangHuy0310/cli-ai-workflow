@@ -138,7 +138,7 @@
                   <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
                 </svg>
               </div>
-              <input id="workspace" class="workspace-input" type="text" value="C:\Projects\work-flow" title="Bấm để chọn thư mục" readonly required>
+              <input id="workspace" class="workspace-input" type="text" placeholder="Chọn thư mục workspace" title="Bấm để chọn thư mục" readonly required>
               <button id="selectDirBtn" class="secondary-button select-dir-btn" type="button" aria-label="Chọn thư mục từ máy tính">
                 <svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
@@ -148,111 +148,6 @@
             </div>
           </div>
 
-          <!-- 2. Agent Role Selection -->
-          <div class="form-group">
-            <span class="field-label">
-              <span>Phân công vai trò Agent</span>
-              <span class="field-sub">Chỉ định agent chuyên trách cho từng giai đoạn</span>
-            </span>
-            <div class="agent-roles-grid">
-              <div class="role-card">
-                <div class="role-card-header">
-                  <div class="role-icon planner" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-                      <polyline points="2 17 12 22 22 17"></polyline>
-                      <polyline points="2 12 12 17 22 12"></polyline>
-                    </svg>
-                  </div>
-                  <div>
-                    <label for="planner" class="role-title">Planner</label>
-                    <span class="role-desc">Lập kế hoạch & kiểm tra</span>
-                  </div>
-                </div>
-                <div class="select-wrapper">
-                  <select id="planner" aria-label="Chọn agent cho Planner" required></select>
-                  <span class="select-arrow" aria-hidden="true"></span>
-                </div>
-              </div>
-
-              <div class="role-card">
-                <div class="role-card-header">
-                  <div class="role-icon coder" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <polyline points="16 18 22 12 16 6"></polyline>
-                      <polyline points="8 6 2 12 8 18"></polyline>
-                    </svg>
-                  </div>
-                  <div>
-                    <label for="coder" class="role-title">Coder</label>
-                    <span class="role-desc">Sửa file & chạy lệnh</span>
-                  </div>
-                </div>
-                <div class="select-wrapper">
-                  <select id="coder" aria-label="Chọn agent cho Coder" required></select>
-                  <span class="select-arrow" aria-hidden="true"></span>
-                </div>
-              </div>
-
-              <div class="role-card">
-                <div class="role-card-header">
-                  <div class="role-icon tester" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
-                      <polyline points="22 4 12 14.01 9 11.01"></polyline>
-                    </svg>
-                  </div>
-                  <div>
-                    <label for="tester" class="role-title">Tester</label>
-                    <span class="role-desc">Nghiệm thu độc lập</span>
-                  </div>
-                </div>
-                <div class="select-wrapper">
-                  <select id="tester" aria-label="Chọn agent cho Tester" required></select>
-                  <span class="select-arrow" aria-hidden="true"></span>
-                </div>
-              </div>
-            </div>
-
-            <div id="agentWarningBanner" class="inline-banner banner-warning hidden" role="note"></div>
-          </div>
-
-          <!-- 3. Initial Mode (Segmented Control) -->
-          <div class="form-group">
-            <span class="field-label">
-              <span>Chế độ khởi chạy</span>
-              <span class="field-sub">Chọn mức độ can thiệp vào workspace khi bắt đầu</span>
-            </span>
-            <div class="segmented-mode-selector" role="radiogroup" aria-label="Chọn chế độ khởi chạy">
-              <label class="segmented-mode-card" for="modePlanRadio">
-                <input type="radio" id="modePlanRadio" name="modeChoice" value="plan" checked>
-                <div class="segmented-mode-content">
-                  <div class="segmented-mode-header">
-                    <span class="segmented-mode-title">Plan only</span>
-                    <span class="recommended-badge">Khuyên dùng</span>
-                  </div>
-                  <span class="segmented-mode-desc">Chỉ lập kế hoạch và dừng chờ bạn duyệt phương án trước khi sửa mã nguồn.</span>
-                </div>
-              </label>
-
-              <label class="segmented-mode-card" for="modeExecuteRadio">
-                <input type="radio" id="modeExecuteRadio" name="modeChoice" value="execute">
-                <div class="segmented-mode-content">
-                  <div class="segmented-mode-header">
-                    <span class="segmented-mode-title">Plan & Execute</span>
-                    <span class="warning-tag">Yêu cầu xác nhận</span>
-                  </div>
-                  <span class="segmented-mode-desc">Tự động chuyển tiếp sang Coder sửa file sau khi hoàn thành kế hoạch.</span>
-                </div>
-              </label>
-            </div>
-            <select id="initialMode" class="sr-only" tabindex="-1" aria-hidden="true">
-              <option value="plan" selected>Plan only</option>
-              <option value="execute">Plan & Execute</option>
-            </select>
-          </div>
-
-          <!-- 4. Request Message -->
           <div class="form-group">
             <label for="message" class="field-label">
               <span>Yêu cầu dự án</span>
@@ -269,10 +164,46 @@
             <input id="runAttachments" type="file" accept=".docx,.pdf,.xls,.xlsx" multiple aria-describedby="runAttachmentsHint">
           </div>
 
+          <div class="form-group">
+            <label for="workflowRisk" class="field-label">Mức rủi ro và quy trình</label>
+            <div class="select-wrapper">
+              <select id="workflowRisk">
+                <option value="low">Thấp · FAST</option>
+                <option value="normal" selected>Vừa · STANDARD</option>
+                <option value="high">Cao · STRICT</option>
+              </select>
+              <span class="select-arrow" aria-hidden="true"></span>
+            </div>
+            <span id="workflowRoute" class="field-sub" aria-live="polite"></span>
+          </div>
+
+          <details class="workflow-options">
+            <summary>Tùy chọn triển khai và kiểm thử</summary>
+            <div class="form-group">
+              <label for="workflowDiscipline" class="field-label">Skill triển khai</label>
+              <div class="select-wrapper">
+                <select id="workflowDiscipline">
+                  <option value="mixed">Frontend và Backend</option>
+                  <option value="fe">Frontend</option>
+                  <option value="be">Backend</option>
+                </select>
+                <span class="select-arrow" aria-hidden="true"></span>
+              </div>
+            </div>
+            <label id="workflowPlanOption"><input type="checkbox" id="workflowPlanApproval" checked> Duyệt kế hoạch trước khi sửa mã</label>
+            <label><input type="checkbox" id="workflowBrowserQA"> Kiểm thử trình duyệt sau khi duyệt riêng</label>
+          </details>
+
+          <div class="form-group">
+            <span class="field-label">CLI theo vai trò</span>
+            <div id="workflowAgents" class="agent-roles-grid"></div>
+            <div id="agentWarningBanner" class="inline-banner banner-warning hidden" role="note"></div>
+          </div>
+
           <!-- Form Actions -->
           <div class="form-footer">
             <div class="footer-hint">
-              <span id="hint" class="caption-text">Mỗi agent lưu phiên làm việc riêng biệt để tiếp tục trao đổi chính xác.</span>
+              <span id="hint" class="caption-text">Kết quả từng bước được lưu trong lịch sử workflow.</span>
             </div>
             <button id="submitRun" class="primary-button submit-btn" type="submit">
               <span class="btn-spinner" aria-hidden="true"></span>
@@ -298,6 +229,7 @@
             </button>
 
             <div class="detail-actions">
+              <button id="approveWorkflowStep" class="primary-button hidden" type="button"></button>
               <button id="cancelRun" class="danger-button cancel-run-btn" type="button">
                 <svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="6" y="6" width="12" height="12"></rect>
@@ -338,7 +270,7 @@
         </section>
 
         <!-- Interactive Chat Section -->
-        <section class="chat-panel" aria-labelledby="chatHeading">
+        <section id="legacyRunChat" class="chat-panel" aria-labelledby="chatHeading">
           <div class="panel-header">
             <div>
               <span class="caption-tag">INTERACTIVE SESSION</span>
@@ -449,7 +381,7 @@
                   <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
                 </svg>
               </div>
-              <input id="impWorkspace" class="workspace-input" type="text" value="C:\Projects\work-flow" title="Bấm để chọn thư mục" readonly required>
+              <input id="impWorkspace" class="workspace-input" type="text" placeholder="Chọn thư mục workspace" title="Bấm để chọn thư mục" readonly required>
               <button id="impSelectDirBtn" class="secondary-button select-dir-btn" type="button" aria-label="Chọn thư mục">
                 <svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
