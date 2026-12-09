@@ -113,6 +113,16 @@ function isNaturalApproval(text) {
 // API & NETWORK CALLS
 // ==========================================================================
 
+function readRunAttachment(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ name: file.name, data: reader.result.split(',')[1] });
+    reader.onerror = () => reject(new Error('Không thể mở tệp ' + file.name));
+    reader.onabort = reader.onerror;
+    reader.readAsDataURL(file);
+  });
+}
+
 async function api(url, options = {}) {
   const headers = { 'content-type': 'application/json', ...(options.headers || {}) };
   const res = await fetch(url, { credentials: 'same-origin', ...options, headers });
@@ -1126,6 +1136,8 @@ function setupEventListeners() {
     if (errorBanner) { errorBanner.classList.add('hidden'); errorBanner.textContent = ''; }
 
     const message = $('message')?.value.trim();
+    const fileInput = $('runAttachments');
+    const files = Array.from(fileInput?.files || []);
     const workspace = $('workspace')?.value.trim();
     const initialMode = $('initialMode')?.value || 'plan';
     const agents = {
@@ -1134,8 +1146,11 @@ function setupEventListeners() {
       tester: $('tester')?.value
     };
 
-    if (!message) {
-      if (errorBanner) { errorBanner.textContent = 'Vui lòng nhập yêu cầu dự án.'; errorBanner.classList.remove('hidden'); }
+    const validationError = !message && !files.length ? 'Nhập yêu cầu hoặc đính kèm tài liệu.'
+      : files.length > 3 || files.reduce((total, file) => total + file.size, 0) > 5 * 1024 * 1024
+        ? 'Chọn tối đa 3 tệp với tổng dung lượng 5 MB.' : '';
+    if (validationError) {
+      if (errorBanner) { errorBanner.textContent = validationError; errorBanner.classList.remove('hidden'); }
       return;
     }
 
@@ -1152,12 +1167,14 @@ function setupEventListeners() {
     if (submitBtn) { submitBtn.disabled = true; submitBtn.classList.add('is-loading'); }
 
     try {
+      const attachments = await Promise.all(files.map(readRunAttachment));
       const run = await api('/api/runs', {
         method: 'POST',
-        body: JSON.stringify({ workspace, message, initialMode, agents })
+        body: JSON.stringify({ workspace, message, initialMode, agents, attachments })
       });
       state.runs.unshift(run);
       $('message').value = '';
+      if (fileInput) fileInput.value = '';
       selectRun(run.id);
       showToast('Đã khởi tạo workflow thành công!', 'success');
     } catch (err) {

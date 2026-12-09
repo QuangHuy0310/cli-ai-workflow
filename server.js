@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { randomUUID } = require('crypto');
+const { convertAttachments, attachmentContext } = require('./attachments');
 const { loadJson, saveJsonAtomic } = require('./persistence');
 
 const ROOT = __dirname;
@@ -46,11 +47,20 @@ function sendJson(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
-function readBody(req) {
+function readBody(req, limit = 1_000_000) {
   return new Promise((resolve, reject) => {
-    let body = '';
-    req.on('data', c => { body += c; if (body.length > 1_000_000) reject(new Error('Request too large')); });
-    req.on('end', () => { try { resolve(body ? JSON.parse(body) : {}); } catch { reject(new Error('Invalid JSON')); } });
+    const chunks = [];
+    let size = 0;
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size <= limit) chunks.push(chunk);
+      else reject(new Error('Request too large'));
+    });
+    req.on('end', () => {
+      if (size > limit) return;
+      try { resolve(size ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
+      catch { reject(new Error('Invalid JSON')); }
+    });
     req.on('error', reject);
   });
 }
@@ -132,7 +142,7 @@ function selectWindowsDirectory() {
 function rolePrompt(run, role) {
   const prior = run.steps.filter(s => s.output).map(s => `## ${s.role.toUpperCase()} OUTPUT\n${s.output}`).join('\n\n');
   const common = `You are the ${role} in an automated software workflow.\nWorkspace: ${run.workspace}\nUser request:\n${run.message}\n\n${prior}`;
-  if (role === 'planner') return `${common}\n\nInspect the workspace. Produce a concise implementation plan, risks, and explicit acceptance criteria. Do not modify files.`;
+  if (role === 'planner') return `${common}\n\nInspect the workspace. Produce a concise implementation plan, risks, and explicit acceptance criteria. Do not modify files.${attachmentContext(run, role)}`;
   if (role === 'coder') return `${common}\n\nImplement the request in the workspace. Run focused checks where useful. Finish with a concise summary of changed files and remaining risks.${designSkillInstruction(run.workspace, run.message)}`;
   return `${common}\n\nAct as an independent tester. Inspect the implementation, run relevant tests/checks, and report PASS or FAIL with concrete evidence. Do not modify source files.`;
 }
@@ -148,6 +158,14 @@ function buildInvocation(adapter, step, prompt, workspace, sandbox) {
   return { args, stdin: adapter.input === 'argument' ? null : prompt };
 }
 
+function validateAttachmentInvocation(run, invocation) {
+  if (process.platform !== 'win32' || !run.attachments?.length) return;
+  const argumentLength = invocation.args.reduce((length, arg) => length + JSON.stringify(arg).length + 1, 0);
+  if (argumentLength > 30_000) {
+    throw new Error('Nội dung quá dài cho agent truyền prompt qua dòng lệnh Windows. Hãy giảm tài liệu hoặc chọn Codex CLI làm Planner.');
+  }
+}
+
 function runAgent(context, step, promptOverride = null, sandboxOverride = null, emitter = emit) {
   return new Promise((resolve, reject) => {
     const adapter = config.agents[step.agent];
@@ -155,6 +173,7 @@ function runAgent(context, step, promptOverride = null, sandboxOverride = null, 
     const prompt = promptOverride || rolePrompt(context, step.role);
     const sandbox = sandboxOverride || (step.role === 'coder' ? 'workspace-write' : 'read-only');
     const invocation = buildInvocation(adapter, step, prompt, context.workspace, sandbox);
+    validateAttachmentInvocation(context, invocation);
     step.status = 'running'; step.startedAt = new Date().toISOString(); step.logs = [];
     const selectedSkill = prompt.match(/- ([^\r\n]*SKILL\.md)/)?.[1];
     if (selectedSkill) emitter(context, 'skill.selected', { stepId: step.id, role: step.role, skill: selectedSkill });
@@ -234,7 +253,7 @@ async function continueChat(run, step, message, mode) {
       const prompt = `${mode === 'discuss' ? discussionInstruction : executionInstruction}\n\nUser message:\n${message}${upstreamOutput ? `\n\nUpstream handoff from ${previousRole}:\n${upstreamOutput}` : ''}${skillRouting}`;
       if (currentStep.id !== step.id) emit(run, 'workflow.handoff', { from: previousRole, to: currentStep.role, stepId: currentStep.id });
       const sandbox = mode === 'execute' && currentStep.role === 'coder' ? 'workspace-write' : 'read-only';
-      upstreamOutput = await runAgent(run, currentStep, prompt, sandbox);
+      upstreamOutput = await runAgent(run, currentStep, prompt + attachmentContext(run, currentStep.role), sandbox);
       const reply = { id: randomUUID(), role: 'assistant', target: currentStep.role, agent: currentStep.agent, mode, text: upstreamOutput, at: new Date().toISOString() };
       run.chat.push(reply); emit(run, 'chat.message', { message: reply });
       previousRole = currentStep.role;
@@ -615,10 +634,16 @@ const server = http.createServer(async (req, res) => {
 
     // --- WORKFLOW RUNS ENDPOINTS ---
     if (req.method === 'POST' && url.pathname === '/api/runs') {
-      const body = await readBody(req); if (!body.message?.trim()) return sendJson(res, 400, { error: 'Message is required' });
+      const body = await readBody(req, 8_000_000);
+      const message = typeof body.message === 'string' ? body.message.trim() : '';
+      if (!message && !body.attachments?.length) return sendJson(res, 400, { error: 'Nhập yêu cầu hoặc đính kèm tài liệu.' });
       const workspace = safeWorkspace(body.workspace), roles = ['planner', 'coder', 'tester']; for (const role of roles) if (!config.agents[body.agents?.[role]]) return sendJson(res, 400, { error: `Choose an agent for ${role}` });
       const initialMode = body.initialMode === 'plan' ? 'plan' : 'execute';
-      const now = new Date().toISOString(), run = { id: randomUUID(), title: body.message.trim().slice(0, 80), message: body.message.trim(), workspace, initialMode, status: 'queued', createdAt: now, updatedAt: now, events: [], chat: [], steps: roles.map(role => ({ id: randomUUID(), role, agent: body.agents[role], status: 'queued', output: '', logs: [], sessionId: null })) };
+      const attachments = await convertAttachments(body.attachments);
+      const request = message || 'Đọc tài liệu đính kèm và lập kế hoạch triển khai.';
+      const now = new Date().toISOString(), run = { id: randomUUID(), title: (message || attachments[0].name).slice(0, 80), message: request, attachments, workspace, initialMode, status: 'queued', createdAt: now, updatedAt: now, events: [], chat: [], steps: roles.map(role => ({ id: randomUUID(), role, agent: body.agents[role], status: 'queued', output: '', logs: [], sessionId: null })) };
+      const planner = run.steps[0];
+      validateAttachmentInvocation(run, buildInvocation(config.agents[planner.agent], planner, rolePrompt(run, 'planner'), workspace, 'read-only'));
       runs.unshift(run); saveRuns(); sendJson(res, 201, run); setImmediate(() => execute(run)); return;
     }
 

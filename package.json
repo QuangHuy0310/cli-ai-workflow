@@ -8,5 +8,13 @@
     "check": "node --check server.js && node --check public/app.js",
     "test": "node --test"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "mammoth": "^1.13.0",
+    "pdf-parse": "2.4.5",
+    "turndown": "^7.2.5",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  }
 }
