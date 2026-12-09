@@ -584,6 +584,7 @@ test('POST /api/runs/:id/cancel cancels queued workflows and rejects repeat canc
 
 test('Automated scan of tracked text files confirms valid UTF-8 and no corruption markers', () => {
   const fs = require('node:fs');
+  const path = require('node:path');
   const { execSync } = require('node:child_process');
   const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -591,8 +592,10 @@ test('Automated scan of tracked text files confirms valid UTF-8 and no corruptio
   assert.ok(files.length > 0, 'Tracked files must exist');
 
   const corruptionMarkers = ['\uFFFD', '\u001A', '\uFFFD\uFFFD\uFFFD', '\uFFFD\uFFFD', '\uFFFD?'];
+  const binaryExtensions = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.woff', '.woff2', '.pdf', '.docx', '.xls', '.xlsx']);
 
   for (const file of files) {
+    if (binaryExtensions.has(path.extname(file).toLowerCase())) continue;
     const buf = fs.readFileSync(file);
     assert.doesNotThrow(() => {
       textDecoder.decode(buf);

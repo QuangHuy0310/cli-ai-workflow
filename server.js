@@ -18,16 +18,40 @@ const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
 fs.mkdirSync(DATA, { recursive: true });
 
 const SERVER_RESTART_ERROR = 'Server đã khởi động lại giữa workflow.';
+const ACTIVE_SESSION_STATUSES = ['running', 'analyzing', 'planning', 'coding', 'testing'];
+const ACTIVE_CYCLE_STATUSES = ACTIVE_SESSION_STATUSES;
+const ACTIVE_STEP_STATUSES = ['running', 'queued'];
+const SESSION_RESTART_REASON = 'Server đã khởi động lại (Tạm dừng phiên)';
+const MAX_PERSISTED_RUNS = 100;
+const MAX_PERSISTED_SESSIONS = 50;
+const DEFAULT_BODY_LIMIT = 1_000_000;
+const RUNS_BODY_LIMIT = 8_000_000;
+const WINDOWS_CMD_ARG_LIMIT = 30_000;
+const CODEX_COMPLETION_GRACE_MS = 300;
+const MAX_LOG_LINE_LENGTH = 4000;
+const MAX_SSE_LOG_LENGTH = 1200;
+const MAX_STEP_LOGS = 500;
+const MAX_EVENTS = 1000;
+const VALID_DISCIPLINES = ['fe', 'be', 'mixed'];
+const DEFAULT_IMPROVEMENT_SCOPE = ['ui', 'functionality', 'workflow', 'code_quality'];
+
+class AppError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
 let runs = loadJson(RUNS_FILE, []);
 let modifiedRuns = false;
 for (const run of runs) {
-  if (!['running', 'queued'].includes(run.status)) continue;
+  if (!ACTIVE_STEP_STATUSES.includes(run.status)) continue;
   const recoveredAt = new Date().toISOString();
   run.status = 'failed';
   run.error = SERVER_RESTART_ERROR;
   run.updatedAt = recoveredAt;
   const step = Array.isArray(run.steps)
-    ? run.steps.find(item => ['running', 'queued'].includes(item.status))
+    ? run.steps.find(item => ACTIVE_STEP_STATUSES.includes(item.status))
     : null;
   if (step) step.status = 'failed';
   if (!Array.isArray(run.events)) run.events = [];
@@ -36,15 +60,11 @@ for (const run of runs) {
 }
 let improvementSessions = (() => {
   if (process.env.TEST_SESSIONS) {
-    try { return JSON.parse(process.env.TEST_SESSIONS); } catch {}
+    try { return JSON.parse(process.env.TEST_SESSIONS); }
+    catch (err) { console.warn('[server] Invalid TEST_SESSIONS JSON:', err.message); }
   }
   return loadJson(SESSIONS_FILE, []);
 })();
-
-const ACTIVE_SESSION_STATUSES = ['running', 'analyzing', 'planning', 'coding', 'testing'];
-const ACTIVE_CYCLE_STATUSES = ['running', 'analyzing', 'planning', 'coding', 'testing'];
-const ACTIVE_STEP_STATUSES = ['running', 'queued'];
-const SESSION_RESTART_REASON = 'Server đã khởi động lại (Tạm dừng phiên)';
 
 function recoverImprovementSessions(sessions) {
   let modified = false;
@@ -110,8 +130,8 @@ const clients = new Map();
 const sessionClients = new Map();
 const processes = new Map();
 
-function saveRuns() { saveJsonAtomic(RUNS_FILE, runs.slice(0, 100)); }
-function saveSessions() { saveJsonAtomic(SESSIONS_FILE, improvementSessions.slice(0, 50)); }
+function saveRuns() { saveJsonAtomic(RUNS_FILE, runs.slice(0, MAX_PERSISTED_RUNS)); }
+function saveSessions() { saveJsonAtomic(SESSIONS_FILE, improvementSessions.slice(0, MAX_PERSISTED_SESSIONS)); }
 
 if (modifiedRuns) saveRuns();
 if (modifiedSessions) saveSessions();
@@ -121,19 +141,36 @@ function sendJson(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
-function readBody(req, limit = 1_000_000) {
+function subscribeSse(req, res, clientsMap, id, snapshot) {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+  res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
+  const set = clientsMap.get(id) || new Set();
+  set.add(res);
+  clientsMap.set(id, set);
+  req.on('close', () => set.delete(res));
+}
+
+function appendStepLog(step, text) {
+  step.logs ||= [];
+  step.logs.push(text.slice(0, MAX_LOG_LINE_LENGTH));
+  if (step.logs.length > MAX_STEP_LOGS) {
+    step.logs.splice(0, step.logs.length - MAX_STEP_LOGS);
+  }
+}
+
+function readBody(req, limit = DEFAULT_BODY_LIMIT) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on('data', chunk => {
       size += chunk.length;
       if (size <= limit) chunks.push(chunk);
-      else reject(new Error('Request too large'));
+      else reject(new AppError(413, 'Request too large'));
     });
     req.on('end', () => {
       if (size > limit) return;
       try { resolve(size ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
-      catch { reject(new Error('Invalid JSON')); }
+      catch { reject(new AppError(400, 'Invalid JSON')); }
     });
     req.on('error', reject);
   });
@@ -141,9 +178,11 @@ function readBody(req, limit = 1_000_000) {
 
 function emit(run, type, payload = {}) {
   const event = { at: new Date().toISOString(), type, ...payload };
+  run.events ||= [];
   run.events.push(event);
+  if (run.events.length > MAX_EVENTS) run.events.splice(0, run.events.length - MAX_EVENTS);
   run.updatedAt = event.at;
-  saveRuns();
+  if (type !== 'step.log') saveRuns();
   for (const res of clients.get(run.id) || []) res.write(`data: ${JSON.stringify(event)}\n\n`);
 }
 
@@ -151,20 +190,22 @@ function emitSession(session, type, payload = {}) {
   const event = { at: new Date().toISOString(), type, ...payload };
   session.events ||= [];
   session.events.push(event);
+  if (session.events.length > MAX_EVENTS) session.events.splice(0, session.events.length - MAX_EVENTS);
   session.updatedAt = event.at;
-  saveSessions();
+  if (type !== 'step.log') saveSessions();
   for (const res of sessionClients.get(session.id) || []) res.write(`data: ${JSON.stringify(event)}\n\n`);
 }
 
 function safeWorkspace(value) {
   const resolved = path.resolve(value || ROOT);
-  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) throw new Error('Workspace does not exist');
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) throw new AppError(400, 'Workspace does not exist');
   return fs.realpathSync.native(resolved);
 }
 
 function workspaceKey(workspace) {
   let resolved = path.resolve(workspace);
-  try { resolved = fs.realpathSync.native(resolved); } catch {}
+  try { resolved = fs.realpathSync.native(resolved); }
+  catch (err) { if (err.code !== 'ENOENT') console.warn('[server] realpathSync failed:', err.message); }
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
@@ -173,10 +214,11 @@ const CANCELLABLE_RUN_STATES = new Set(['queued', 'running', 'awaiting_approval'
 
 function workspaceBusy(workspace, exceptId) {
   const key = workspaceKey(workspace);
+  const activeRunStates = [...CANCELLABLE_RUN_STATES];
   const occupiesWorkspace = (item, activeStates) => item.id !== exceptId
     && (activeStates.includes(item.status) || processes.has(item.id))
     && workspaceKey(item.workspace) === key;
-  return runs.some(run => occupiesWorkspace(run, ['queued', 'running', 'awaiting_approval']))
+  return runs.some(run => occupiesWorkspace(run, activeRunStates))
     || improvementSessions.some(session => occupiesWorkspace(session, ACTIVE_SESSION_STATUSES));
 }
 
@@ -261,8 +303,8 @@ function buildInvocation(adapter, step, prompt, workspace, sandbox) {
 function validateAttachmentInvocation(run, invocation) {
   if (process.platform !== 'win32' || !run.attachments?.length) return;
   const argumentLength = invocation.args.reduce((length, arg) => length + JSON.stringify(arg).length + 1, 0);
-  if (argumentLength > 30_000) {
-    throw new Error('Nội dung quá dài cho agent truyền prompt qua dòng lệnh Windows. Hãy giảm tài liệu hoặc chọn Codex CLI làm Planner.');
+  if (argumentLength > WINDOWS_CMD_ARG_LIMIT) {
+    throw new AppError(400, 'Nội dung quá dài cho agent truyền prompt qua dòng lệnh Windows. Hãy giảm tài liệu hoặc chọn Codex CLI làm Planner.');
   }
 }
 
@@ -295,19 +337,20 @@ function runAgent(context, step, promptOverride = null, sandboxOverride = null, 
             step.sessionId = event.conversation_id || event.init?.conversation_id || event.result?.conversation_id || step.sessionId;
             if (event.event === 'result') agyResultResponse = event.result?.response || event.result?.error || '';
           }
-          if (adapter.eventFormat === 'codex-jsonl' && event.type === 'turn.completed' && !sawTurnCompleted) { sawTurnCompleted = true; completionTimer = setTimeout(() => { if (processes.get(context.id) === child) child.kill(); }, 300); }
+          if (adapter.eventFormat === 'codex-jsonl' && event.type === 'turn.completed' && !sawTurnCompleted) { sawTurnCompleted = true; completionTimer = setTimeout(() => { if (processes.get(context.id) === child) child.kill(); }, CODEX_COMPLETION_GRACE_MS); }
         } catch {}
         const display = adapter.eventFormat === 'codex-jsonl' ? extractCodexText(line) : adapter.eventFormat === 'agy-jsonl' ? extractAgyText(line) : line;
         if (display) lastAgentMessage = display;
-        step.logs.push(line.slice(0, 4000)); emitter(context, 'step.log', { stepId: step.id, stream: 'stdout', text: display || line.slice(0, 1200) });
+        appendStepLog(step, line);
+        emitter(context, 'step.log', { stepId: step.id, stream: 'stdout', text: display || line.slice(0, MAX_SSE_LOG_LENGTH) });
       }
     };
     child.stdout.on('data', consume);
     child.stderr.on('data', chunk => {
       const text = chunk.toString();
-      step.logs.push(text.slice(0, 4000));
+      appendStepLog(step, text);
       const isPostmanAuthNoise = text.includes('AuthRequiredError') && text.includes('mcp.postman.com');
-      if (!isPostmanAuthNoise) emitter(context, 'step.log', { stepId: step.id, stream: 'stderr', text: text.slice(0, 1200) });
+      if (!isPostmanAuthNoise) emitter(context, 'step.log', { stepId: step.id, stream: 'stderr', text: text.slice(0, MAX_SSE_LOG_LENGTH) });
     });
     child.on('error', reject);
     child.on('close', code => {
@@ -640,8 +683,6 @@ ${testerOutput}
 TASK:
 Fix the reported defects to satisfy the acceptance criteria. Do not expand scope.`;
 
-      cycle.status = 'coding';
-      session.phase = 'coding';
       const coderOutput = await agentRunner(session, coderStep, coderPrompt, 'workspace-write', emitSession);
       if (session.status !== 'running') return;
 
@@ -764,6 +805,10 @@ Do NOT modify source files.`;
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
+    if (req.method === 'GET' && url.pathname === '/api/health') {
+      return sendJson(res, 200, { status: 'ok', uptime: process.uptime() });
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/bootstrap') {
       return sendJson(res, 200, { agents: publicAgents(), runs, improvementSessions, workflowProfiles: profiles, defaultWorkspace: ROOT });
     }
@@ -775,7 +820,7 @@ const server = http.createServer(async (req, res) => {
 
     // --- WORKFLOW RUNS ENDPOINTS ---
     if (req.method === 'POST' && url.pathname === '/api/runs') {
-      const body = await readBody(req, 8_000_000);
+      const body = await readBody(req, RUNS_BODY_LIMIT);
       const message = typeof body.message === 'string' ? body.message.trim() : '';
       if (!message && !body.attachments?.length) return sendJson(res, 400, { error: 'Nhập yêu cầu hoặc đính kèm tài liệu.' });
       const workspace = safeWorkspace(body.workspace);
@@ -792,7 +837,7 @@ const server = http.createServer(async (req, res) => {
       const planner = run.steps[0];
       if (profile) {
         run.profile = profile;
-        run.discipline = ['fe', 'be', 'mixed'].includes(body.discipline) ? body.discipline : 'mixed';
+        run.discipline = VALID_DISCIPLINES.includes(body.discipline) ? body.discipline : 'mixed';
         run.browserQA = body.browserQA === true;
         for (const step of run.steps) workflowRoleFiles(run, step);
       }
@@ -866,9 +911,8 @@ const server = http.createServer(async (req, res) => {
     const stream = url.pathname.match(/^\/api\/runs\/([^/]+)\/events$/);
     if (req.method === 'GET' && stream) {
       const run = runs.find(r => r.id === stream[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' });
-      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-      res.write(`data: ${JSON.stringify({ type: 'snapshot', run })}\n\n`);
-      const set = clients.get(run.id) || new Set(); set.add(res); clients.set(run.id, set); req.on('close', () => set.delete(res)); return;
+      subscribeSse(req, res, clients, run.id, { type: 'snapshot', run });
+      return;
     }
 
     // --- CONTINUOUS IMPROVEMENT SESSIONS ENDPOINTS ---
@@ -894,7 +938,7 @@ const server = http.createServer(async (req, res) => {
         : (Number.isInteger(parseInt(body.maxRetriesPerCycle, 10)) && parseInt(body.maxRetriesPerCycle, 10) >= 0
             ? parseInt(body.maxRetriesPerCycle, 10)
             : DEFAULT_MAX_RETRIES_PER_CYCLE);
-      const scope = Array.isArray(body.scope) && body.scope.length ? body.scope : ['ui', 'functionality', 'workflow', 'code_quality'];
+      const scope = Array.isArray(body.scope) && body.scope.length ? body.scope : [...DEFAULT_IMPROVEMENT_SCOPE];
 
       const session = {
         id: randomUUID(),
@@ -942,12 +986,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && impSessionStream) {
       const session = improvementSessions.find(s => s.id === impSessionStream[1]);
       if (!session) return sendJson(res, 404, { error: 'Session not found' });
-      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-      res.write(`data: ${JSON.stringify({ type: 'snapshot', session })}\n\n`);
-      const set = sessionClients.get(session.id) || new Set();
-      set.add(res);
-      sessionClients.set(session.id, set);
-      req.on('close', () => set.delete(res));
+      subscribeSse(req, res, sessionClients, session.id, { type: 'snapshot', session });
       return;
     }
 
@@ -1002,7 +1041,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET') {
       const relative = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
       const file = path.resolve(PUBLIC, relative);
-      if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return sendJson(res, 404, { error: 'Not found' });
+      const publicRoot = PUBLIC.endsWith(path.sep) ? PUBLIC : PUBLIC + path.sep;
+      if (!file.startsWith(publicRoot) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return sendJson(res, 404, { error: 'Not found' });
       const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
       res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream' });
       fs.createReadStream(file).pipe(res);
@@ -1010,12 +1050,25 @@ const server = http.createServer(async (req, res) => {
     }
 
     sendJson(res, 404, { error: 'Not found' });
-  } catch (error) { sendJson(res, 400, { error: error.message }); }
+  } catch (error) {
+    if (error instanceof AppError) return sendJson(res, error.status, { error: error.message });
+    if (error instanceof TypeError || error instanceof SyntaxError || error instanceof ReferenceError) {
+      console.error('[http] Unexpected error:', error);
+      return sendJson(res, 500, { error: 'Internal server error' });
+    }
+    sendJson(res, 400, { error: error.message });
+  }
 });
 
 const PORT = process.env.PORT || config.port || 4317;
 if (require.main === module) {
   server.listen(PORT, '127.0.0.1', () => console.log(`Agent Workflow Studio: http://127.0.0.1:${PORT}`));
+  const shutdown = () => {
+    for (const child of processes.values()) child.kill();
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 }
 
 module.exports = {
