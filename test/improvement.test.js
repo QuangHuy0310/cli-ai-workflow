@@ -1,3 +1,5 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
@@ -134,6 +136,9 @@ test('Cycle phase mappings cover all 4 stages and terminal states', () => {
   assert.equal(app.CYCLE_PHASE_LABELS.planning.label, 'Lập kế hoạch');
   assert.equal(app.CYCLE_PHASE_LABELS.coding.label, 'Sửa mã nguồn');
   assert.equal(app.CYCLE_PHASE_LABELS.testing.label, 'Nghiệm thu');
+  assert.equal(app.CYCLE_PHASE_LABELS.completed.label, 'Hoàn tất vòng');
+  assert.equal(app.CYCLE_PHASE_LABELS.failed.label, 'Thất bại');
+  assert.equal(app.CYCLE_PHASE_LABELS.blocked.label, 'Bị chặn');
 });
 
 test('JSON extraction handles markdown-wrapped and raw JSON', () => {
@@ -194,6 +199,7 @@ test('Tester verdict evaluator correctly detects PASS and FAIL', () => {
   assert.equal(evalVerdict('No verdict included in response'), null);
 });
 
+<<<<<<< HEAD
 test('Improvement workflow publishes every live phase transition', () => {
   const fs = require('node:fs');
   const path = require('node:path');
@@ -208,4 +214,53 @@ test('Improvement workflow publishes every live phase transition', () => {
   }
   assert.match(appSource, /e\.type === 'cycle\.phase_changed'/);
   assert.match(appSource, /activeCycle\.status = e\.phase/);
+=======
+test('Vietnamese execution command detection recognizes documented phrases', () => {
+  const positiveCommands = [
+    'hãy thực thi',
+    'thực thi',
+    'triển khai',
+    'bắt đầu',
+    'bắt đầu làm',
+    'tiến hành',
+    'thực thi kế hoạch',
+    'triển khai kế hoạch',
+    'hãy triển khai ngay',
+    'tiến hành đi!',
+    'Bắt đầu kế hoạch.'
+  ];
+
+  for (const command of positiveCommands) {
+    assert.equal(app.isNaturalApproval(command), true, `Expected "${command}" to be recognized as execution approval`);
+  }
+
+  const nonApprovalCommands = [
+    '',
+    'giải thích kế hoạch',
+    'hãy phân tích thêm',
+    'tạm dừng triển khai'
+  ];
+
+  for (const command of nonApprovalCommands) {
+    assert.equal(app.isNaturalApproval(command), false, `Expected "${command}" not to be recognized as execution approval`);
+  }
+});
+
+test('User-facing files are valid UTF-8 without U+FFFD or known mojibake sequences', () => {
+  const rootDir = path.resolve(__dirname, '..');
+  const targetFiles = ['public/app.js', 'server.js', 'README.md'];
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  // Matches U+FFFD, Windows-1252/Latin-1 re-encoded UTF-8 sequences for Vietnamese/punctuation, and ï¿½
+  const mojibakePattern = /\uFFFD|ï¿½|áº|á»|â€|â†|[ÃÂÄÆ][\u0080-\u00BF\u20AC\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u017D\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u017E\u0178]/;
+
+  for (const relPath of targetFiles) {
+    const absPath = path.join(rootDir, relPath);
+    const bytes = fs.readFileSync(absPath);
+    const content = decoder.decode(bytes);
+
+    assert.equal(content.includes('\uFFFD'), false, `${relPath} must not contain Unicode replacement character U+FFFD`);
+    const match = content.match(mojibakePattern);
+    assert.equal(match, null, `${relPath} contains suspected mojibake sequence: ${match ? JSON.stringify(match[0]) : ''}`);
+  }
+>>>>>>> 713809c (test: add test suite for continuous improvement cycles and validation logic)
 });
