@@ -17,13 +17,22 @@ const configFile = process.env.WORKFLOW_CONFIG_FILE || (fs.existsSync(localConfi
 const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
 fs.mkdirSync(DATA, { recursive: true });
 
+const SERVER_RESTART_ERROR = 'Server đã khởi động lại giữa workflow.';
 let runs = loadJson(RUNS_FILE, []);
+let modifiedRuns = false;
 for (const run of runs) {
   if (!['running', 'queued'].includes(run.status)) continue;
+  const recoveredAt = new Date().toISOString();
   run.status = 'failed';
-  run.error = 'Server đã khởi động lại giữa workflow.';
-  const step = run.steps.find(item => ['running', 'queued'].includes(item.status));
+  run.error = SERVER_RESTART_ERROR;
+  run.updatedAt = recoveredAt;
+  const step = Array.isArray(run.steps)
+    ? run.steps.find(item => ['running', 'queued'].includes(item.status))
+    : null;
   if (step) step.status = 'failed';
+  if (!Array.isArray(run.events)) run.events = [];
+  run.events.push({ at: recoveredAt, type: 'run.failed', error: run.error });
+  modifiedRuns = true;
 }
 let improvementSessions = (() => {
   if (process.env.TEST_SESSIONS) {
@@ -32,16 +41,70 @@ let improvementSessions = (() => {
   return loadJson(SESSIONS_FILE, []);
 })();
 
-// Recover dangling running improvement sessions on server start: pause them cleanly
-let modifiedSessions = false;
-for (const s of improvementSessions) {
-  if (['running', 'analyzing', 'planning', 'coding', 'testing'].includes(s.status)) {
-    s.status = 'paused';
-    s.stopReason = 'Server đã khởi động lại (Tạm dừng phiên)';
-    s.updatedAt = new Date().toISOString();
-    modifiedSessions = true;
+const ACTIVE_SESSION_STATUSES = ['running', 'analyzing', 'planning', 'coding', 'testing'];
+const ACTIVE_CYCLE_STATUSES = ['running', 'analyzing', 'planning', 'coding', 'testing'];
+const ACTIVE_STEP_STATUSES = ['running', 'queued'];
+const SESSION_RESTART_REASON = 'Server đã khởi động lại (Tạm dừng phiên)';
+
+function recoverImprovementSessions(sessions) {
+  let modified = false;
+  for (const session of sessions) {
+    if (!session || !ACTIVE_SESSION_STATUSES.includes(session.status)) continue;
+
+    const recoveredAt = new Date().toISOString();
+    const cycles = Array.isArray(session.cycles) ? session.cycles : [];
+    const byId = session.currentCycleId
+      ? cycles.find(c => c && c.id === session.currentCycleId) || null
+      : null;
+    const latestActiveCycle = [...cycles].reverse().find(c => c && ACTIVE_CYCLE_STATUSES.includes(c.status)) || null;
+    const targetCycle = (byId && ACTIVE_CYCLE_STATUSES.includes(byId.status)) ? byId : latestActiveCycle;
+
+    const priorPhase = targetCycle?.status || session.phase || session.status;
+    let interruptedStep = null;
+
+    for (const cycle of cycles) {
+      if (!cycle || !ACTIVE_CYCLE_STATUSES.includes(cycle.status)) continue;
+      const steps = Array.isArray(cycle.steps) ? cycle.steps : [];
+      const activeSteps = steps.filter(step => step && ACTIVE_STEP_STATUSES.includes(step.status));
+      if (cycle === targetCycle) {
+        interruptedStep = activeSteps.find(step => step.status === 'running')
+          || activeSteps[activeSteps.length - 1]
+          || null;
+      }
+      for (const step of activeSteps) {
+        step.status = 'failed';
+        step.finishedAt = recoveredAt;
+        step.error = SESSION_RESTART_REASON;
+        step.stopReason = SESSION_RESTART_REASON;
+      }
+      cycle.status = 'failed';
+      cycle.finishedAt = recoveredAt;
+      cycle.error = SESSION_RESTART_REASON;
+      cycle.stopReason = SESSION_RESTART_REASON;
+    }
+
+    session.status = 'paused';
+    session.stopReason = SESSION_RESTART_REASON;
+    session.updatedAt = recoveredAt;
+    if (!Array.isArray(session.events)) session.events = [];
+    session.events.push({
+      at: recoveredAt,
+      type: 'session.recovered',
+      sessionId: session.id,
+      cycleId: targetCycle ? targetCycle.id : null,
+      cycleNumber: targetCycle ? targetCycle.cycleNumber : null,
+      stepId: interruptedStep ? interruptedStep.id : null,
+      stepRole: interruptedStep ? interruptedStep.role : null,
+      priorPhase,
+      reason: SESSION_RESTART_REASON
+    });
+    modified = true;
   }
+  return modified;
 }
+
+// Recover dangling running improvement sessions on server start: pause them cleanly
+const modifiedSessions = recoverImprovementSessions(improvementSessions);
 
 const clients = new Map();
 const sessionClients = new Map();
@@ -50,6 +113,7 @@ const processes = new Map();
 function saveRuns() { saveJsonAtomic(RUNS_FILE, runs.slice(0, 100)); }
 function saveSessions() { saveJsonAtomic(SESSIONS_FILE, improvementSessions.slice(0, 50)); }
 
+if (modifiedRuns) saveRuns();
 if (modifiedSessions) saveSessions();
 
 function sendJson(res, status, value) {
@@ -105,6 +169,7 @@ function workspaceKey(workspace) {
 }
 
 const workspaceBusyMessage = 'Workspace đang có một workflow khác hoạt động hoặc chờ duyệt.';
+const CANCELLABLE_RUN_STATES = new Set(['queued', 'running', 'awaiting_approval']);
 
 function workspaceBusy(workspace, exceptId) {
   const key = workspaceKey(workspace);
@@ -112,7 +177,7 @@ function workspaceBusy(workspace, exceptId) {
     && (activeStates.includes(item.status) || processes.has(item.id))
     && workspaceKey(item.workspace) === key;
   return runs.some(run => occupiesWorkspace(run, ['queued', 'running', 'awaiting_approval']))
-    || improvementSessions.some(session => occupiesWorkspace(session, ['running', 'analyzing', 'planning', 'coding', 'testing']));
+    || improvementSessions.some(session => occupiesWorkspace(session, ACTIVE_SESSION_STATUSES));
 }
 
 function commandLooksAvailable(command) {
@@ -426,7 +491,12 @@ async function runImprovementCycle(session, customAgentRunner = null) {
     return;
   }
 
-  const cycleNumber = session.cycles.length + 1;
+  if (!Array.isArray(session.cycles)) session.cycles = [];
+  const maxCycleNumber = session.cycles.reduce(
+    (max, item) => (Number.isInteger(item?.cycleNumber) && item.cycleNumber > max ? item.cycleNumber : max),
+    0
+  );
+  const cycleNumber = maxCycleNumber + 1;
   const cycle = {
     id: randomUUID(),
     cycleNumber,
@@ -767,8 +837,16 @@ const server = http.createServer(async (req, res) => {
 
     const cancel = url.pathname.match(/^\/api\/runs\/([^/]+)\/cancel$/);
     if (req.method === 'POST' && cancel) {
-      const run = runs.find(r => r.id === cancel[1]); if (!run) return sendJson(res, 404, { error: 'Run not found' });
-      run.status = 'cancelled'; run.pendingApproval = null; processes.get(run.id)?.kill(); emit(run, 'run.cancelled'); return sendJson(res, 200, run);
+      const run = runs.find(r => r.id === cancel[1]);
+      if (!run) return sendJson(res, 404, { error: 'Run not found' });
+      if (!CANCELLABLE_RUN_STATES.has(run.status)) {
+        return sendJson(res, 409, { error: 'Workflow cannot be cancelled from current status' });
+      }
+      run.status = 'cancelled';
+      run.pendingApproval = null;
+      processes.get(run.id)?.kill();
+      emit(run, 'run.cancelled');
+      return sendJson(res, 200, run);
     }
 
     const retry = url.pathname.match(/^\/api\/runs\/([^/]+)\/steps\/([^/]+)\/retry$/);
@@ -942,6 +1020,7 @@ if (require.main === module) {
 
 module.exports = {
   server,
+  runs,
   DEFAULT_MAX_RETRIES_PER_CYCLE,
   extractJsonBlock,
   extractFinalVerdict,

@@ -138,6 +138,37 @@ test('Server endpoints and UI integration', async () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const dataDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'workflow-suite-'));
+  const terminalRunStates = ['completed', 'failed', 'cancelled'];
+  const seededRuns = terminalRunStates.map((status, index) => ({
+    id: `seeded-run-${status}-${index}`,
+    title: `Seeded ${status} workflow`,
+    message: `Verify ${status} workflow cannot be cancelled`,
+    attachments: [],
+    workspace: process.cwd(),
+    initialMode: 'execute',
+    status,
+    pendingApproval: null,
+    createdAt: '2026-11-20T10:00:00.000Z',
+    updatedAt: '2026-11-20T10:05:00.000Z',
+    ...(status === 'failed' ? { error: 'Simulated failure' } : {}),
+    events: [
+      { at: '2026-11-20T10:00:00.000Z', type: 'run.started' },
+      { at: '2026-11-20T10:05:00.000Z', type: `run.${status}` }
+    ],
+    chat: [],
+    steps: [
+      {
+        id: `seeded-step-${status}-${index}`,
+        role: 'planner',
+        agent: 'codex',
+        status: status === 'completed' ? 'completed' : (status === 'failed' ? 'failed' : 'running'),
+        output: `Output for ${status}`,
+        logs: [`Log for ${status}`],
+        sessionId: `session-${status}-${index}`
+      }
+    ]
+  }));
+  fs.writeFileSync(path.join(dataDir, 'runs.json'), JSON.stringify(seededRuns, null, 2));
   const configFile = path.join(dataDir, 'config.json');
   const stub = {
     command: process.execPath,
@@ -221,15 +252,19 @@ test('Server endpoints and UI integration', async () => {
     });
     assert.equal(createdProfileRun.status, 201, createdProfileRun.body);
     const profileRunId = JSON.parse(createdProfileRun.body).id;
-    const waitForRun = async predicate => {
+    const getRunById = async id => {
+      const snapshot = JSON.parse((await get('/api/bootstrap')).body);
+      return snapshot.runs.find(item => item.id === id);
+    };
+    const waitForRunById = async (id, predicate) => {
       for (let attempt = 0; attempt < 100; attempt++) {
-        const snapshot = JSON.parse((await get('/api/bootstrap')).body);
-        const run = snapshot.runs.find(item => item.id === profileRunId);
-        if (predicate(run)) return run;
+        const run = await getRunById(id);
+        if (run && predicate(run)) return run;
         await new Promise(resolve => setTimeout(resolve, 30));
       }
-      assert.fail('Workflow did not reach the expected state');
+      assert.fail(`Workflow ${id} did not reach the expected state`);
     };
+    const waitForRun = predicate => waitForRunById(profileRunId, predicate);
     for (const gate of ['plan', 'review', 'browser']) {
       const waiting = await waitForRun(run => run.pendingApproval?.gate === gate);
       if (gate === 'plan') {
@@ -250,6 +285,91 @@ test('Server endpoints and UI integration', async () => {
     assert.equal((await post(`/api/runs/${profileRunId}/steps/${failedTester.id}/retry`)).status, 202);
     const finished = await waitForRun(run => run.status === 'completed');
     assert.ok(finished.steps.every(step => step.status === 'completed'));
+
+    // 3b. Verify workflow cancellation from active states and rejection on terminal states
+    for (const seeded of seededRuns) {
+      const snapshotBefore = await getRunById(seeded.id);
+      assert.ok(snapshotBefore);
+      assert.equal(snapshotBefore.status, seeded.status);
+
+      const cancelTerminalRes = await post(`/api/runs/${seeded.id}/cancel`);
+      assert.equal(cancelTerminalRes.status, 409);
+
+      const snapshotAfter = await getRunById(seeded.id);
+      assert.equal(snapshotAfter.status, snapshotBefore.status);
+      assert.equal(snapshotAfter.createdAt, snapshotBefore.createdAt);
+      assert.equal(snapshotAfter.updatedAt, snapshotBefore.updatedAt);
+      assert.deepEqual(snapshotAfter.pendingApproval, snapshotBefore.pendingApproval);
+      assert.deepEqual(snapshotAfter.steps, snapshotBefore.steps);
+      assert.deepEqual(snapshotAfter.events, snapshotBefore.events);
+      assert.deepEqual(snapshotAfter, snapshotBefore);
+    }
+
+    // Completed STRICT workflow also rejects cancellation without mutation
+    const completedBefore = await getRunById(profileRunId);
+    assert.equal((await post(`/api/runs/${profileRunId}/cancel`)).status, 409);
+    assert.deepEqual(await getRunById(profileRunId), completedBefore);
+
+    // Running workflow (long-running stub): cancel returns 200, stops process, does not overwrite status, repeat returns 409
+    const runningCreateRes = await post('/api/runs', {
+      workspace: process.cwd(),
+      message: 'Long running workflow to cancel',
+      agents: { planner: 'codex', coder: 'codex', tester: 'codex' }
+    });
+    assert.equal(runningCreateRes.status, 201, runningCreateRes.body);
+    const runningRunId = JSON.parse(runningCreateRes.body).id;
+    await waitForRunById(runningRunId, run => run.status === 'running' && run.steps[0]?.status === 'running');
+
+    const cancelRunningRes = await post(`/api/runs/${runningRunId}/cancel`);
+    assert.equal(cancelRunningRes.status, 200);
+    const cancelledRunning = JSON.parse(cancelRunningRes.body);
+    assert.equal(cancelledRunning.status, 'cancelled');
+    assert.equal(cancelledRunning.pendingApproval, null);
+    assert.equal(cancelledRunning.events.filter(e => e.type === 'run.cancelled').length, 1);
+
+    const settledRunning = await waitForRunById(runningRunId, run => Boolean(run.steps[0]?.finishedAt));
+    assert.equal(settledRunning.status, 'cancelled');
+    assert.equal(settledRunning.pendingApproval, null);
+    assert.equal(settledRunning.events.filter(e => e.type === 'run.cancelled').length, 1);
+
+    const repeatRunningCancelRes = await post(`/api/runs/${runningRunId}/cancel`);
+    assert.equal(repeatRunningCancelRes.status, 409);
+    const afterRepeatRunning = await getRunById(runningRunId);
+    assert.deepEqual(afterRepeatRunning, settledRunning);
+    assert.equal(afterRepeatRunning.events.filter(e => e.type === 'run.cancelled').length, 1);
+
+    // Awaiting approval workflow: cancel returns 200, clears pendingApproval, repeat returns 409
+    const awaitingCreateRes = await post('/api/runs', {
+      workspace: process.cwd(),
+      message: 'Awaiting approval workflow to cancel',
+      profile: 'STRICT',
+      risk: 'high',
+      initialMode: 'execute',
+      agents: Object.fromEntries(roles.map(role => [role, 'codex']))
+    });
+    assert.equal(awaitingCreateRes.status, 201, awaitingCreateRes.body);
+    const awaitingRunId = JSON.parse(awaitingCreateRes.body).id;
+    const awaitingRun = await waitForRunById(awaitingRunId, run => run.status === 'awaiting_approval' && Boolean(run.pendingApproval));
+    assert.equal(awaitingRun.pendingApproval.gate, 'plan');
+
+    const cancelAwaitingRes = await post(`/api/runs/${awaitingRunId}/cancel`);
+    assert.equal(cancelAwaitingRes.status, 200);
+    const cancelledAwaiting = JSON.parse(cancelAwaitingRes.body);
+    assert.equal(cancelledAwaiting.status, 'cancelled');
+    assert.equal(cancelledAwaiting.pendingApproval, null);
+    assert.equal(cancelledAwaiting.events.filter(e => e.type === 'run.cancelled').length, 1);
+
+    const awaitingSnapshotBefore = await getRunById(awaitingRunId);
+    assert.equal(awaitingSnapshotBefore.status, 'cancelled');
+    assert.equal(awaitingSnapshotBefore.pendingApproval, null);
+    const repeatAwaitingCancelRes = await post(`/api/runs/${awaitingRunId}/cancel`);
+    assert.equal(repeatAwaitingCancelRes.status, 409);
+    const awaitingSnapshotAfter = await getRunById(awaitingRunId);
+    assert.deepEqual(awaitingSnapshotAfter, awaitingSnapshotBefore);
+    assert.equal(awaitingSnapshotAfter.events.filter(e => e.type === 'run.cancelled').length, 1);
+
+    // Confirm the cancelled running workflow remained cancelled after subsequent activity
+    assert.equal((await getRunById(runningRunId)).status, 'cancelled');
 
     // 4. Verify Improvement Sessions API
     const listRes = await get('/api/improvement-sessions');
@@ -388,6 +508,77 @@ test('Server endpoints and UI integration', async () => {
     if (child) {
       try { child.kill('SIGTERM'); } catch {}
     }
+  }
+});
+
+test('POST /api/runs/:id/cancel cancels queued workflows and rejects repeat cancellation', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workflow-queued-cancel-'));
+  const prevDataDir = process.env.DATA_DIR;
+  process.env.DATA_DIR = tmpDir;
+
+  const { server, runs } = require('../server.js');
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  const request = (method, urlPath, data = null) => new Promise((resolve, reject) => {
+    const payload = data === null ? null : JSON.stringify(data);
+    const headers = payload === null ? {} : {
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(payload)
+    };
+    const req = http.request(`http://127.0.0.1:${port}${urlPath}`, { method, headers }, res => {
+      let body = '';
+      res.on('data', chunk => body += chunk);
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+    });
+    req.on('error', reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+
+  const queuedRun = {
+    id: 'queued-run-cancel-test',
+    title: 'Queued workflow',
+    message: 'Cancel before execution starts',
+    attachments: [],
+    workspace: process.cwd(),
+    initialMode: 'execute',
+    status: 'queued',
+    pendingApproval: { gate: 'plan', stepId: 'queued-step-1' },
+    createdAt: '2026-11-20T10:00:00.000Z',
+    updatedAt: '2026-11-20T10:00:00.000Z',
+    events: [],
+    chat: [],
+    steps: [
+      { id: 'queued-step-1', role: 'planner', agent: 'codex', status: 'queued', output: '', logs: [], sessionId: null }
+    ]
+  };
+  runs.unshift(queuedRun);
+
+  try {
+    const cancelRes = await request('POST', `/api/runs/${queuedRun.id}/cancel`, {});
+    assert.equal(cancelRes.status, 200);
+    const cancelled = JSON.parse(cancelRes.body);
+    assert.equal(cancelled.status, 'cancelled');
+    assert.equal(cancelled.pendingApproval, null);
+    assert.equal(cancelled.events.filter(e => e.type === 'run.cancelled').length, 1);
+
+    const beforeRepeat = JSON.parse((await request('GET', '/api/bootstrap')).body).runs.find(r => r.id === queuedRun.id);
+    const repeatRes = await request('POST', `/api/runs/${queuedRun.id}/cancel`, {});
+    assert.equal(repeatRes.status, 409);
+    const afterRepeat = JSON.parse((await request('GET', '/api/bootstrap')).body).runs.find(r => r.id === queuedRun.id);
+    assert.deepEqual(afterRepeat, beforeRepeat);
+    assert.equal(afterRepeat.events.filter(e => e.type === 'run.cancelled').length, 1);
+  } finally {
+    const idx = runs.indexOf(queuedRun);
+    if (idx >= 0) runs.splice(idx, 1);
+    await new Promise(resolve => server.close(resolve));
+    if (prevDataDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prevDataDir;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
